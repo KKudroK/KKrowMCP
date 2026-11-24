@@ -1,0 +1,20 @@
+[
+  {
+    "file": "docs/screenshots/raw-json-output.png",
+    "sha256": "1e69c2a6f211df943cff8006591ec968baab691afc2d1c340a2bc83b7789549b",
+    "description": "User-supplied screenshot of the current raw JSON output and internal MCP logs.",
+    "edited": false
+  },
+  {
+    "file": "docs/screenshots/expected-folder-layout.png",
+    "sha256": "ef18c499a861a3c5378a560785525cb552b60867b3dc67468804c17bbf082142",
+    "description": "User-supplied design folder layout and configuration example.",
+    "edited": false
+  },
+  {
+    "file": "docs/screenshots/ec2-live-20261124.jpg",
+    "sha256": "1fc0e8c12524a97b1858c05cd564f9396938c830d4053ffe832f7009920370cf",
+    "description": "Actual EC2/SSM validation capture, including the CodeAct timeout and successful summary/analysis checks.",
+    "edited": false
+  }
+]

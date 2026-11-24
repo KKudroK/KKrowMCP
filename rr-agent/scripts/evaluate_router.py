@@ -1,0 +1,95 @@
+"""Repeatable 30-question router-only evaluation, never an investigation run.
+
+Default invokes the configured loopback Ollama model. ``--offline`` measures
+only the deterministic smoke router and is labeled accordingly in the output.
+"""
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from agent.router import ModelError, OllamaClient, Router
+from agent.state import initial_state
+from mcp_server.config import Config
+
+
+def evaluate(router, corpus, *, threshold):
+    rows = []
+    for entry in corpus["questions"]:
+        state = initial_state()
+        state.update(corpus.get("default_context", {}))
+        state.update(entry.get("context", {}))
+        started = time.perf_counter()
+        row = {"id": entry["id"], "question": entry["question"], "expected": entry["expected"]}
+        try:
+            decision = router.route(entry["question"], state)
+            actual = asdict(decision)
+            asked_back = decision.confidence < threshold or bool(decision.ask_back)
+            matched = all(actual.get(key) == value for key, value in entry["expected"].items())
+            row.update(actual=actual, ask_back=asked_back,
+                       route_correct=actual["route"] == entry["expected"]["route"],
+                       exact_match=matched, answered_correctly=matched and not asked_back)
+        except (ModelError, ValueError, KeyError, TypeError) as exc:
+            row.update(error=f"{type(exc).__name__}: {exc}", route_correct=False,
+                       exact_match=False, answered_correctly=False, ask_back=False)
+        row["elapsed_ms"] = round((time.perf_counter() - started) * 1000, 2)
+        rows.append(row)
+    count = len(rows)
+    answered = [row for row in rows if not row["ask_back"] and "error" not in row]
+    metrics = {"questions": count,
+               "route_correct": sum(row["route_correct"] for row in rows),
+               "exact_match": sum(row["exact_match"] for row in rows),
+               "answered_correctly": sum(row["answered_correctly"] for row in rows),
+               "ask_backs": sum(row["ask_back"] for row in rows),
+               "errors": sum("error" in row for row in rows)}
+    metrics.update(route_accuracy=metrics["route_correct"] / count if count else 0,
+                   exact_accuracy=metrics["answered_correctly"] / count if count else 0,
+                   ask_back_rate=metrics["ask_backs"] / count if count else 0,
+                   error_rate=metrics["errors"] / count if count else 0,
+                   answered_accuracy=sum(row["exact_match"] for row in answered) / len(answered) if answered else None,
+                   total_elapsed_ms=round(sum(row["elapsed_ms"] for row in rows), 2))
+    return metrics, rows
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=ROOT / "config.toml")
+    parser.add_argument("--questions", type=Path, default=ROOT / "tests" / "router_questions.json")
+    parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--output", type=Path, help="Write the complete labeled JSON result here")
+    args = parser.parse_args(argv)
+    cfg = Config.load(args.config)
+    raw = args.questions.read_bytes()
+    corpus = json.loads(raw)
+    if not isinstance(corpus.get("questions"), list) or not corpus["questions"]:
+        parser.error("Question corpus must contain a nonempty questions list")
+    if len({entry["id"] for entry in corpus["questions"]}) != len(corpus["questions"]):
+        parser.error("Question IDs must be unique")
+    router = Router(None if args.offline else OllamaClient(cfg.model), offline=args.offline)
+    metrics, rows = evaluate(router, corpus, threshold=cfg.model.confidence_threshold)
+    result = {"schema_version": 1, "created_at": datetime.now(timezone.utc).isoformat(),
+              "evaluation": "deterministic_offline_baseline" if args.offline else "ollama_router",
+              "llm_exercised": not args.offline and any("error" not in row for row in rows),
+              "model": None if args.offline else cfg.model.name,
+              "model_options": None if args.offline else {"think": False, "temperature": cfg.model.temperature, "num_ctx": cfg.model.num_ctx},
+              "corpus_sha256": hashlib.sha256(raw).hexdigest(),
+              "confidence_threshold": cfg.model.confidence_threshold,
+              "metrics": metrics, "questions": rows}
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({key: value for key, value in result.items() if key != "questions"}, ensure_ascii=False, indent=2))
+    return 1 if metrics["errors"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,245 @@
+{
+  "schema_version": 1,
+  "description": "30 hand-labeled Korean routing questions. Router-only evaluation; no tool execution or factual investigation. Offline scores do not measure Qwen accuracy.",
+  "default_context": {
+    "case_id": "worker-a",
+    "run_id": "w1-final",
+    "focus": {
+      "pod": "forensics-lab/report-api"
+    }
+  },
+  "questions": [
+    {
+      "id": "S01",
+      "question": "지금 분석할 수 있는 덤프 뭐 있어?",
+      "expected": {
+        "route": "server"
+      }
+    },
+    {
+      "id": "S02",
+      "question": "서버 디스크 얼마나 남았어?",
+      "expected": {
+        "route": "server"
+      }
+    },
+    {
+      "id": "S03",
+      "question": "완료된 분석 목록 보여 줘",
+      "expected": {
+        "route": "server"
+      }
+    },
+    {
+      "id": "S04",
+      "question": "예전 보고서 정리할 목록부터 보여 줘",
+      "expected": {
+        "route": "server"
+      }
+    },
+    {
+      "id": "S05",
+      "question": "이번 run의 감사 기록을 확인해 줘",
+      "expected": {
+        "route": "server"
+      }
+    },
+    {
+      "id": "S06",
+      "question": "서버 메모리랑 작업 상태 알려 줘",
+      "expected": {
+        "route": "server"
+      }
+    },
+    {
+      "id": "A01",
+      "question": "case worker-a 분석 돌려 줘",
+      "expected": {
+        "route": "analyze"
+      }
+    },
+    {
+      "id": "A02",
+      "question": "worker-a 분석 시작하기 전에 입력 검사해 줘",
+      "expected": {
+        "route": "analyze"
+      }
+    },
+    {
+      "id": "A03",
+      "question": "분석 끝났어?",
+      "expected": {
+        "route": "analyze"
+      }
+    },
+    {
+      "id": "A04",
+      "question": "현재 분석 진행 상태 보여 줘",
+      "expected": {
+        "route": "analyze"
+      }
+    },
+    {
+      "id": "Q01",
+      "question": "전체적으로 분석 결과 어때?",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "summary"
+      }
+    },
+    {
+      "id": "Q02",
+      "question": "수집된 파드 목록 보여 줘",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "pods"
+      }
+    },
+    {
+      "id": "Q03",
+      "question": "report-api 랑 정상 레플리카 뭐가 달라?",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "diff"
+      }
+    },
+    {
+      "id": "Q04",
+      "question": "그 파드 자세히 보여 줘",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "pod"
+      }
+    },
+    {
+      "id": "Q05",
+      "question": "그 파드가 누구랑 통신했어?",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "between"
+      }
+    },
+    {
+      "id": "Q06",
+      "question": "Pod 사이의 증거 연결 체인 보여 줘",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "chains"
+      }
+    },
+    {
+      "id": "Q07",
+      "question": "복호화된 세션 있어?",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "sessions"
+      }
+    },
+    {
+      "id": "Q08",
+      "question": "memfd 나 변조된 파일이 있어?",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "drift"
+      }
+    },
+    {
+      "id": "Q09",
+      "question": "토큰이나 암호 키가 나왔어?",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "secrets"
+      }
+    },
+    {
+      "id": "Q10",
+      "question": "발생한 일을 타임라인 순서대로 정리해 줘",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "timeline"
+      }
+    },
+    {
+      "id": "Q11",
+      "question": "그 memfd 프로세스가 뭘 했는지 파 봐",
+      "expected": {
+        "route": "query",
+        "mode": "codeact"
+      }
+    },
+    {
+      "id": "Q12",
+      "question": "실행 파일 변조도 있고 외부 통신도 있는 파드를 찾아 조사해 줘",
+      "expected": {
+        "route": "query",
+        "mode": "codeact"
+      }
+    },
+    {
+      "id": "I01",
+      "question": "외부랑 통신한 IP 평판 조회해 봐",
+      "expected": {
+        "route": "ioc"
+      }
+    },
+    {
+      "id": "I02",
+      "question": "찾은 파일 해시를 외부 IOC 서비스에 조회해 줘",
+      "expected": {
+        "route": "ioc"
+      }
+    },
+    {
+      "id": "I03",
+      "question": "관측된 도메인 reputation을 확인해 줘",
+      "expected": {
+        "route": "ioc"
+      }
+    },
+    {
+      "id": "I04",
+      "question": "공개 IP만 골라 외부 평판을 확인해 줘",
+      "expected": {
+        "route": "ioc"
+      }
+    },
+    {
+      "id": "R01",
+      "question": "이번 사건 보고서 pdf로 만들어 줘",
+      "expected": {
+        "route": "report"
+      }
+    },
+    {
+      "id": "R02",
+      "question": "근거를 포함한 HTML 보고서 만들어 줘",
+      "expected": {
+        "route": "report"
+      }
+    },
+    {
+      "id": "R03",
+      "question": "기존 보고서 목록 보여 줘",
+      "expected": {
+        "route": "report"
+      }
+    },
+    {
+      "id": "R04",
+      "question": "지금까지 확인한 결과로 보고서 작성해 줘",
+      "expected": {
+        "route": "report"
+      }
+    }
+  ]
+}

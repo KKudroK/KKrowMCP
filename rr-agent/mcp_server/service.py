@@ -1,0 +1,361 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+
+from .audit import AuditStore
+from .config import Config, confined, identifier
+from .rrudrok_cli import RrudrokCLI
+from .shaping import bounded, canonical, digest, redact, shape
+
+
+TOOL_ARGUMENTS = {
+    "list_dumps": set(), "list_runs": set(), "server_status": set(),
+    "check_case": {"case_id"}, "start_analysis": {"case_id","verify_hashes"},
+    "get_status": {"run_id"},
+    "get_result": {"run_id","view","pod","kind","query","section","limit","offset","pid","node","left","right","namespace","detail"},
+    "get_audit": {"run_id","limit"}, "cleanup": {"target","dry_run"},
+    "extract_iocs": {"run_id"}, "lookup_iocs": {"run_id","items"},
+    "get_evidence": {"run_id","evidence_id"},
+    "build_report": {"run_id","format","summary_text"}, "list_reports": {"run_id"},
+}
+
+
+def atomic_json(path: Path, value):
+    path.parent.mkdir(parents=True,exist_ok=True)
+    temp=path.with_name(path.name+"."+secrets.token_hex(4)+".tmp")
+    temp.write_bytes(canonical(value))
+    temp.replace(path)
+
+
+def process_alive(pid: int) -> bool:
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        try:
+            code = wintypes.DWORD()
+            return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except ProcessLookupError:
+        return False
+
+
+class Service:
+    """Only this trusted layer resolves paths, starts jobs or grants approvals."""
+    def __init__(self,config:Config,cli=None):
+        self.config=config
+        for key in ("runs","reports","state"):
+            getattr(config.paths,key).mkdir(parents=True,exist_ok=True)
+        self.jobs=config.paths.state/"jobs"
+        self.jobs.mkdir(exist_ok=True)
+        self.cli=cli or RrudrokCLI(config.paths.rrudrok,timeout_s=config.limits.query_timeout_s,max_bytes=config.limits.raw_result_bytes)
+        self.roots=[config.paths.dumps,config.paths.runs,config.paths.reports,config.paths.state,*config.cases.values(),*config.runs.values()]
+        for case_file in config.cases.values():
+            self._remember_inputs(case_file)
+        self.audit=AuditStore(config.paths.state/"audit.db",self.roots)
+        self.pending={}
+        self.lock=threading.RLock()
+
+    @classmethod
+    def from_config(cls,path):
+        return cls(Config.load(path))
+
+    def _remember_inputs(self,case_file):
+        try:
+            data=json.loads(case_file.read_text(encoding="utf-8"))
+            for node in data.get("nodes",[]):
+                for key in ("kernel_dump","isf","pod_manifests","pod_core_dirs","daemon_cores"):
+                    values=node.get(key,[])
+                    if isinstance(values,str):values=[values]
+                    for value in values:
+                        if isinstance(value,str) and value.startswith("/") and value not in self.roots:self.roots.append(value)
+                        path=(case_file.parent/value).resolve()
+                        if path not in self.roots:self.roots.append(path)
+        except (OSError,ValueError,TypeError):
+            pass  # rrudrok check_case reports invalid/missing inputs.
+
+    def call(self,name:str,arguments:dict|None=None):
+        arguments=arguments or {}
+        try:
+            if name not in TOOL_ARGUMENTS or not isinstance(arguments,dict):
+                raise ValueError("Unknown tool")
+            if set(arguments)-TOOL_ARGUMENTS[name]:
+                raise ValueError("Unsupported tool arguments")
+            result=getattr(self,name)(**arguments)
+            self.audit.record(name,redact(arguments,self.roots),result,status=result.get("status","ok") if isinstance(result,dict) else "ok")
+            return result
+        except (ValueError,OSError,RuntimeError,TypeError,KeyError) as e:
+            result={"status":"error","error":redact(str(e),self.roots)}
+            self.audit.record(name,redact(arguments,self.roots),result,status="error")
+            return result
+
+    def _case(self,case_id):
+        identifier(case_id)
+        if case_id in self.config.cases:
+            path=self.config.cases[case_id]
+            if not path.is_file(): raise ValueError("Registered case file is missing")
+            self._remember_inputs(path)
+            return path
+        root=confined(self.config.paths.dumps,self.config.paths.dumps/case_id,must_exist=True)
+        direct=root/"case.json"
+        if direct.is_file():
+            self._remember_inputs(direct)
+            return confined(root,direct,must_exist=True)
+        kernel=confined(root,root/"kernel",must_exist=True)
+        symbols=[p for p in kernel.iterdir() if p.is_file() and p.name!="manifest.json" and (p.name.endswith(".json") or p.name.endswith(".json.xz"))]
+        isf=kernel/"isf"
+        if isf.is_dir(): symbols=[isf]
+        if len(symbols)!=1: raise ValueError("Expected one ISF JSON/XZ file or kernel/isf directory; register a case.json for other layouts")
+        pods=[]
+        podroot=root/"pod"
+        if podroot.is_dir():
+            pods=[confined(root,p,must_exist=True) for p in podroot.rglob("manifest.json")]
+        node={"kernel_dump":str(kernel),"isf":str(confined(root,symbols[0],must_exist=True)),"pod_manifests":[str(p) for p in sorted(pods)],"pod_core_dirs":[str(p.parent) for p in sorted(pods)]}
+        case=self.config.paths.state/"cases"/(case_id+".json")
+        value={"version":1,"cluster":case_id,"nodes":[node]}
+        if not case.exists() or json.loads(case.read_text(encoding="utf-8"))!=value: atomic_json(case,value)
+        return case
+
+    def _fingerprint(self,case_file):
+        # The approval is bound to this exact case and input inventory, not an LLM plan.
+        data=json.loads(case_file.read_text(encoding="utf-8"))
+        paths=[case_file]
+        for node in data.get("nodes",[]):
+            for key in ("kernel_dump","isf","pod_manifests","pod_core_dirs","daemon_cores"):
+                values=node.get(key,[])
+                if isinstance(values,str):values=[values]
+                for v in values:
+                    p=(case_file.parent/v).resolve()
+                    if p.is_dir():
+                        paths.extend(q for q in p.rglob("*") if q.is_file())
+                    else: paths.append(p)
+        inventory=[]
+        for p in sorted(set(paths)):
+            st=p.stat()
+            inventory.append((str(p),st.st_size,st.st_mtime_ns))
+        return digest({"case":data,"inventory":inventory})
+
+    def list_dumps(self):
+        names=set(self.config.cases)
+        root=self.config.paths.dumps
+        if root.is_dir(): names.update(p.name for p in root.iterdir() if p.is_dir() and not p.is_symlink() and not (hasattr(p,"is_junction") and p.is_junction()))
+        entries=[]
+        for name in sorted(names):
+            try:
+                case=self._case(name)
+                data=json.loads(case.read_text(encoding="utf-8"))
+                entries.append({"case_id":name,"available":True,"nodes":len(data.get("nodes",[])),"pod_dumps":sum(len(n.get("pod_manifests",[])) for n in data.get("nodes",[]))})
+            except (ValueError,OSError,json.JSONDecodeError) as e:
+                entries.append({"case_id":name,"available":False,"reason":redact(str(e),self.roots)})
+        return {"status":"ok","cases":entries}
+
+    def _job(self,run_id):
+        return confined(self.jobs,self.jobs/(identifier(run_id)+".json"))
+
+    def _run(self,run_id):
+        identifier(run_id)
+        if run_id in self.config.runs:return self.config.runs[run_id]
+        path=confined(self.config.paths.runs,self.config.paths.runs/run_id,must_exist=True)
+        if not (path/"analysis.db").is_file():raise ValueError("Run has no analysis.db")
+        return path
+
+    def list_runs(self):
+        names=set(self.config.runs)
+        names.update(p.stem for p in self.jobs.glob("*.json"))
+        names.update(p.name for p in self.config.paths.runs.iterdir() if p.is_dir() and not p.is_symlink())
+        return {"status":"ok","runs":[self.get_status(n) for n in sorted(names)]}
+
+    def get_status(self,run_id):
+        job=self._job(run_id)
+        if job.exists():
+            result=json.loads(job.read_text(encoding="utf-8"))
+            status=result["status"]
+            if status in {"starting","running"} and result.get("worker_pid"):
+                if not process_alive(result["worker_pid"]):status="interrupted"
+            log=self.config.paths.state/"logs"/(run_id+".log")
+            tail=""
+            if log.exists():
+                with log.open("rb") as f:
+                    f.seek(max(0,log.stat().st_size-2048))
+                    tail=redact(f.read().decode("utf-8",errors="replace"),self.roots)
+            return {"run_id":run_id,"case_id":result.get("case_id"),"status":status,"exit_code":result.get("exit_code"),"log_tail":tail,"error":redact(result.get("error",""),self.roots)}
+        path=self._run(run_id)
+        return {"run_id":run_id,"status":"complete" if (path/"analysis.db").is_file() else "missing","imported":True}
+
+    def server_status(self):
+        disk=shutil.disk_usage(self.config.paths.runs)
+        memory=None
+        meminfo=Path("/proc/meminfo")
+        if meminfo.exists():
+            memory={k:int(v.split()[0])*1024 for k,v in (s.split(":",1) for s in meminfo.read_text().splitlines()) if k in {"MemTotal","MemAvailable"}}
+        return {"status":"ok","disk":{"total":disk.total,"free":disk.free,"used":disk.used},"memory":memory,"jobs":self.list_runs()["runs"]}
+
+    def check_case(self,case_id):
+        result=self.cli.check(self._case(case_id))
+        return {"status":"ok","case_id":case_id,"check":redact(result,self.roots)}
+
+    def _request(self,action,details,private):
+        token=secrets.token_urlsafe(24)
+        with self.lock:self.pending[token]={"action":action,"details":details,"private":private,"expires":time.monotonic()+self.config.limits.approval_ttl_s}
+        return {"status":"approval_required","approval":{"id":token,"action":action,"details":details}}
+
+    def start_analysis(self,case_id,verify_hashes=False):
+        if type(verify_hashes) is not bool:raise ValueError("verify_hashes must be boolean")
+        case=self._case(case_id)
+        existing=[r for r in self.list_runs()["runs"] if r.get("case_id")==case_id and r["status"] in {"starting","running","complete"}]
+        if existing:return {"status":"existing_run","run":existing[-1]}
+        check=self.check_case(case_id)
+        fingerprint=self._fingerprint(case)
+        return self._request("start_analysis",{"case_id":case_id,"check":check,"verify_hashes":verify_hashes,"estimated_time":"case-dependent; no measured estimate available"},{"case_id":case_id,"case_file":str(case),"verify_hashes":verify_hashes,"fingerprint":fingerprint})
+
+    def approve(self,approval_id,approved:bool):
+        if type(approved) is not bool:raise ValueError("Approval must be a human boolean")
+        with self.lock:item=self.pending.pop(approval_id,None)
+        if item is None:return {"status":"error","error":"Approval is unknown or already consumed"}
+        if time.monotonic()>item["expires"]:return {"status":"expired"}
+        if not approved:
+            result={"status":"denied","action":item["action"]}
+        else:
+            try:
+                with self.lock:
+                    if item["action"]=="start_analysis":result=self._start(item["private"])
+                    elif item["action"]=="cleanup":result=self._cleanup(item["private"])
+                    elif item["action"]=="lookup_iocs":result=self._lookup(item["private"])
+                    else:raise ValueError("Unknown approval action")
+            except (ValueError,OSError,RuntimeError) as e:
+                result={"status":"error","error":redact(str(e),self.roots)}
+        self.audit.record("human_approval",{"action":item["action"],"approved":approved},result,status=result.get("status","ok"))
+        return result
+
+    def _start(self,p):
+        if self._fingerprint(Path(p["case_file"]))!=p["fingerprint"]:raise ValueError("Inputs changed after preview; request approval again")
+        existing=[r for r in self.list_runs()["runs"] if r.get("case_id")==p["case_id"] and r["status"] in {"starting","running","complete"}]
+        if existing:return {"status":"existing_run","run":existing[-1]}
+        run_id=identifier(p["case_id"]+"-"+datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")+"-"+secrets.token_hex(3))
+        job=self._job(run_id)
+        atomic_json(job,{**p,"run_id":run_id,"status":"starting","started_at":time.time()})
+        args=[sys.executable,"-m","mcp_server.worker",str(self.config.source),run_id]
+        options={"cwd":str(Path(__file__).resolve().parents[1]),"stdin":subprocess.DEVNULL,"stdout":subprocess.DEVNULL,"stderr":subprocess.DEVNULL,"shell":False}
+        if os.name=="nt":options["creationflags"]=subprocess.CREATE_NO_WINDOW|subprocess.CREATE_NEW_PROCESS_GROUP
+        else:options["start_new_session"]=True
+        try:
+            worker=subprocess.Popen(args,**options)
+        except OSError:
+            state=json.loads(job.read_text(encoding="utf-8"));state.update(status="failed",error="Unable to launch job worker");atomic_json(job,state)
+            raise
+        return {"status":"started","run_id":run_id,"case_id":p["case_id"]}
+
+    def get_result(self,run_id,view="summary",limit=50,offset=0,**kwargs):
+        if type(limit) is not int or not 1<=limit<=self.config.limits.max_rows:raise ValueError("Invalid row limit")
+        if type(offset) is not int or not 0<=offset<=1000000:raise ValueError("Invalid offset")
+        status=self.get_status(run_id)
+        if status["status"]!="complete":return {"status":"not_ready","run_id":run_id,"job_status":status["status"]}
+        data=self.cli.show(self._run(run_id),view,limit=limit,offset=offset,**kwargs)
+        evidence=shape(run_id,view,data,self.config.limits.result_bytes,self.roots,selector={**kwargs,"limit":limit,"offset":offset})
+        self.audit.save_evidence(evidence)
+        return {"status":"ok","evidence":evidence}
+
+    def get_evidence(self,run_id,evidence_id=None):
+        self._run(run_id)
+        rows=self.audit.evidence(run_id)
+        if evidence_id:rows=[r for r in rows if r["id"]==evidence_id]
+        rows,truncated=bounded(rows,self.config.limits.result_bytes)
+        return {"status":"ok","run_id":run_id,"evidence":rows,"truncated":truncated}
+
+    def get_audit(self,run_id=None,limit=100):
+        if run_id:identifier(run_id)
+        if type(limit) is not int or not 1<=limit<=100:raise ValueError("Invalid audit limit")
+        rows,truncated=bounded(self.audit.list(run_id,limit),self.config.limits.result_bytes)
+        return {"status":"ok","records":rows,"truncated":truncated}
+
+    def _cleanup_plan(self,target):
+        if target not in {"logs","reports"}:raise ValueError("Only agent logs or reports may be cleaned; runs and dumps are never cleanup targets")
+        root=self.config.paths.state/"logs" if target=="logs" else self.config.paths.reports
+        root.mkdir(exist_ok=True)
+        active={r["run_id"]+".log" for r in self.list_runs()["runs"] if r["status"] in {"starting","running"}}
+        files=[]
+        for path in sorted(root.iterdir()):
+            if path.name in active:continue
+            checked=confined(root,path,must_exist=True)
+            if checked.is_file():
+                st=checked.stat();files.append({"name":checked.name,"size":st.st_size,"mtime_ns":st.st_mtime_ns,"sha256":hashlib.sha256(checked.read_bytes()).hexdigest()})
+        return {"target":target,"files":files,"bytes":sum(f["size"] for f in files)}
+
+    def cleanup(self,target,dry_run=True):
+        if type(dry_run) is not bool:raise ValueError("dry_run must be boolean")
+        plan=self._cleanup_plan(target)
+        if dry_run:return {"status":"preview","plan":plan}
+        return self._request("cleanup",plan,plan)
+
+    def _cleanup(self,plan):
+        if self._cleanup_plan(plan["target"])!=plan:raise ValueError("Cleanup targets changed; preview again")
+        root=self.config.paths.state/"logs" if plan["target"]=="logs" else self.config.paths.reports
+        # Reversible local quarantine; never recursive deletion.
+        trash=self.config.paths.state/"trash"/secrets.token_hex(12)
+        trash.mkdir(parents=True)
+        for entry in plan["files"]:
+            source=confined(root,root/entry["name"],must_exist=True)
+            source.replace(trash/source.name)
+        return {"status":"ok","quarantined":len(plan["files"]),"recovery_id":trash.name}
+
+    def extract_iocs(self,run_id):
+        from .ioc import extract_iocs
+        self._run(run_id)
+        return {"status":"ok","run_id":run_id,"items":extract_iocs(self.audit.evidence(run_id))}
+
+    def lookup_iocs(self,run_id,items):
+        from .ioc import extract_iocs
+        self._run(run_id)
+        allowed=extract_iocs(self.audit.evidence(run_id))
+        if not isinstance(items,list) or not items or len(items)>100:raise ValueError("Choose 1..100 observed indicators")
+        selected=[]
+        for item in items:
+            matches=[i for i in allowed if i["type"]==item.get("type") and i["value"]==item.get("value")]
+            if not matches:raise ValueError("IOC must be an observed public indicator")
+            if matches[0] not in selected:selected.append(matches[0])
+        return self._request("lookup_iocs",{"run_id":run_id,"destination":"Configured VirusTotal / AbuseIPDB / MalwareBazaar APIs","items":selected},{"run_id":run_id,"items":selected})
+
+    def _lookup(self,p):
+        from .ioc import IOCClient
+        result=IOCClient().lookup(p["items"])
+        result=redact(result,self.roots)
+        self.audit.save_iocs(p["run_id"],result)
+        return {"status":"ok","results":result}
+
+    def build_report(self,run_id,format="pdf",summary_text=""):
+        from .report import ReportBuilder
+        self._run(run_id)
+        evidence=self.audit.evidence(run_id)
+        if not evidence:raise ValueError("Query evidence before creating a report")
+        builder=ReportBuilder(self.config.paths.reports)
+        return {"status":"ok",**builder.build(run_id,evidence,summary_text,format,audit=self.audit.list(run_id),iocs=self.audit.iocs(run_id))}
+
+    def list_reports(self,run_id):
+        identifier(run_id)
+        files=[]
+        for p in sorted(self.config.paths.reports.glob(run_id+"-*")):
+            if p.is_file():files.append({"filename":p.name,"sha256":hashlib.sha256(p.read_bytes()).hexdigest(),"size":p.stat().st_size})
+        return {"status":"ok","reports":files}

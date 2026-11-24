@@ -1,0 +1,680 @@
+{
+  "schema_version": 1,
+  "created_at": "2026-11-23T18:29:56.366658+00:00",
+  "evaluation": "deterministic_offline_baseline",
+  "llm_exercised": false,
+  "model": null,
+  "model_options": null,
+  "corpus_sha256": "8de37e21793c82cfafd51306649d76fce059a8544aeaa0d744577d0742aad854",
+  "confidence_threshold": 0.6,
+  "metrics": {
+    "questions": 30,
+    "route_correct": 27,
+    "exact_match": 27,
+    "answered_correctly": 27,
+    "ask_backs": 1,
+    "errors": 0,
+    "route_accuracy": 0.9,
+    "exact_accuracy": 0.9,
+    "ask_back_rate": 0.03333333333333333,
+    "error_rate": 0.0,
+    "answered_accuracy": 0.9310344827586207,
+    "total_elapsed_ms": 0.83
+  },
+  "questions": [
+    {
+      "id": "S01",
+      "question": "지금 분석할 수 있는 덤프 뭐 있어?",
+      "expected": {
+        "route": "server"
+      },
+      "actual": {
+        "route": "server",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "list_dumps"
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.38
+    },
+    {
+      "id": "S02",
+      "question": "서버 디스크 얼마나 남았어?",
+      "expected": {
+        "route": "server"
+      },
+      "actual": {
+        "route": "server",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "server_status"
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.02
+    },
+    {
+      "id": "S03",
+      "question": "완료된 분석 목록 보여 줘",
+      "expected": {
+        "route": "server"
+      },
+      "actual": {
+        "route": "server",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "list_runs"
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.02
+    },
+    {
+      "id": "S04",
+      "question": "예전 보고서 정리할 목록부터 보여 줘",
+      "expected": {
+        "route": "server"
+      },
+      "actual": {
+        "route": "report",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "list_reports"
+      },
+      "ask_back": false,
+      "route_correct": false,
+      "exact_match": false,
+      "answered_correctly": false,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "S05",
+      "question": "이번 run의 감사 기록을 확인해 줘",
+      "expected": {
+        "route": "server"
+      },
+      "actual": {
+        "route": "server",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "get_audit"
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "S06",
+      "question": "서버 메모리랑 작업 상태 알려 줘",
+      "expected": {
+        "route": "server"
+      },
+      "actual": {
+        "route": "server",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "server_status"
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "A01",
+      "question": "case worker-a 분석 돌려 줘",
+      "expected": {
+        "route": "analyze"
+      },
+      "actual": {
+        "route": "analyze",
+        "mode": "fixed",
+        "target": {
+          "case": "worker-a"
+        },
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "start_analysis"
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "A02",
+      "question": "worker-a 분석 시작하기 전에 입력 검사해 줘",
+      "expected": {
+        "route": "analyze"
+      },
+      "actual": {
+        "route": "analyze",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "check_case"
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "A03",
+      "question": "분석 끝났어?",
+      "expected": {
+        "route": "analyze"
+      },
+      "actual": {
+        "route": "analyze",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "get_status"
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "A04",
+      "question": "현재 분석 진행 상태 보여 줘",
+      "expected": {
+        "route": "analyze"
+      },
+      "actual": {
+        "route": "analyze",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "get_status"
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "Q01",
+      "question": "전체적으로 분석 결과 어때?",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "summary"
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": null
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.02
+    },
+    {
+      "id": "Q02",
+      "question": "수집된 파드 목록 보여 줘",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "pods"
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "pods",
+        "action": null
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "Q03",
+      "question": "report-api 랑 정상 레플리카 뭐가 달라?",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "diff"
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "diff",
+        "action": null
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.02
+    },
+    {
+      "id": "Q04",
+      "question": "그 파드 자세히 보여 줘",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "pod"
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "pod",
+        "action": null
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "Q05",
+      "question": "그 파드가 누구랑 통신했어?",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "between"
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "between",
+        "action": null
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "Q06",
+      "question": "Pod 사이의 증거 연결 체인 보여 줘",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "chains"
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "chains",
+        "action": null
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "Q07",
+      "question": "복호화된 세션 있어?",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "sessions"
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "sessions",
+        "action": null
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "Q08",
+      "question": "memfd 나 변조된 파일이 있어?",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "drift"
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "drift",
+        "action": null
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "Q09",
+      "question": "토큰이나 암호 키가 나왔어?",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "secrets"
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "secrets",
+        "action": null
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "Q10",
+      "question": "발생한 일을 타임라인 순서대로 정리해 줘",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "view": "timeline"
+      },
+      "actual": {
+        "route": "server",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "cleanup"
+      },
+      "ask_back": false,
+      "route_correct": false,
+      "exact_match": false,
+      "answered_correctly": false,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "Q11",
+      "question": "그 memfd 프로세스가 뭘 했는지 파 봐",
+      "expected": {
+        "route": "query",
+        "mode": "codeact"
+      },
+      "actual": {
+        "route": "query",
+        "mode": "codeact",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": null
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "Q12",
+      "question": "실행 파일 변조도 있고 외부 통신도 있는 파드를 찾아 조사해 줘",
+      "expected": {
+        "route": "query",
+        "mode": "codeact"
+      },
+      "actual": {
+        "route": "query",
+        "mode": "codeact",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": null
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "I01",
+      "question": "외부랑 통신한 IP 평판 조회해 봐",
+      "expected": {
+        "route": "ioc"
+      },
+      "actual": {
+        "route": "ioc",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "lookup_iocs"
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "I02",
+      "question": "찾은 파일 해시를 외부 IOC 서비스에 조회해 줘",
+      "expected": {
+        "route": "ioc"
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 0.2,
+        "ask_back": "어떤 분석 결과를 볼까요? 요약, 레플리카 비교, 타임라인 중에서 알려 주세요.",
+        "view": "summary",
+        "action": null
+      },
+      "ask_back": true,
+      "route_correct": false,
+      "exact_match": false,
+      "answered_correctly": false,
+      "elapsed_ms": 0.13
+    },
+    {
+      "id": "I03",
+      "question": "관측된 도메인 reputation을 확인해 줘",
+      "expected": {
+        "route": "ioc"
+      },
+      "actual": {
+        "route": "ioc",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "lookup_iocs"
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "I04",
+      "question": "공개 IP만 골라 외부 평판을 확인해 줘",
+      "expected": {
+        "route": "ioc"
+      },
+      "actual": {
+        "route": "ioc",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "lookup_iocs"
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "R01",
+      "question": "이번 사건 보고서 pdf로 만들어 줘",
+      "expected": {
+        "route": "report"
+      },
+      "actual": {
+        "route": "report",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "build_report"
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "R02",
+      "question": "근거를 포함한 HTML 보고서 만들어 줘",
+      "expected": {
+        "route": "report"
+      },
+      "actual": {
+        "route": "report",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "build_report"
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "R03",
+      "question": "기존 보고서 목록 보여 줘",
+      "expected": {
+        "route": "report"
+      },
+      "actual": {
+        "route": "report",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "list_reports"
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "R04",
+      "question": "지금까지 확인한 결과로 보고서 작성해 줘",
+      "expected": {
+        "route": "report"
+      },
+      "actual": {
+        "route": "report",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "build_report"
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    }
+  ]
+}

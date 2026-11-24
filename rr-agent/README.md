@@ -1,0 +1,151 @@
+# rr-agent
+
+rrudrok 분석 결과를 자연어로 조회하는 로컬 CLI다. 분석 판정은 rrudrok이 만들고, 앱은 경로와 승인을 관리한다. 모델은 조회할 항목과 근거 발췌문을 고른다.
+
+## 설치
+
+분석 서버의 Python 3.11 이상과 rrudrok v1.0.1 기준이다.
+
+```bash
+cd rr-agent
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install .
+ollama pull qwen3:0.6b
+docker build -t rr-codeact-runner:1 sandbox
+rr-agent --config ./config.toml --mcp
+```
+
+Ollama는 별도로 실행되어 있어야 한다. 기본 주소는 `http://127.0.0.1:11434`다. Docker는 CodeAct를 사용할 때 필요하다. Docker가 없으면 생성 코드를 실행하지 않고 오류를 반환한다. 호스트 실행 대체 경로는 없다.
+
+## 입력 등록
+
+`config.toml`의 경로는 설정 파일 위치를 기준으로 해석한다. 기존 실험 폴더는 복사하지 않고 등록할 수 있다.
+
+```toml
+[paths]
+rrudrok = "/usr/local/bin/rrudrok"
+dumps = "/data/dumps"
+runs = "/data/runs"
+reports = "/data/reports"
+state = "/data/rr-agent"
+
+[cases.worker-a]
+case_file = "/evidence/trial/W1/case.json"
+
+[runs.previous-w1]
+path = "/home/ubuntu/result-manual-20261120T042357Z"
+```
+
+다른 배치라면 실제 경로로 바꾼다. `case.json`은 rrudrok의 기존 입력 계약을 그대로 사용한다. `version`, `cluster`, `nodes`와 노드별 `kernel_dump`, `isf`, `pod_manifests`, `pod_core_dirs`, 필요하면 `daemon_cores`를 갖는다.
+
+자동 등록은 `dumps/<case>/case.json` 또는 다음 구조를 지원한다.
+
+```text
+dumps/worker-a/
+  kernel/manifest.json
+  kernel/memory.lime
+  kernel/isf.json             # JSON/XZ 한 개 또는 kernel/isf/ 디렉터리
+  pod/pod-a/manifest.json
+  pod/pod-a/*.core
+```
+
+부트 ID와 입력 귀속은 실제 `rrudrok analyze --check-inputs`로 검사한다. 앱이 임의로 통과 처리하지 않는다. 최종 W1처럼 여러 Pod와 데몬 코어가 있으면 명시적 `case.json` 등록을 사용한다.
+
+## 사용
+
+```text
+rr> 덤프 뭐 있어?
+rr> /case worker-a
+rr> 입력 검사
+rr> 분석 시작
+[승인 필요] ...
+이 작업을 실행할까요? [y/N]
+rr> /use previous-w1
+rr> 파드 목록
+rr> /pod forensics-lab/report-api-6b595c46ff-bs6n8
+rr> 레플리카랑 뭐가 달라?
+rr> 그 memfd 프로세스가 뭘 했는지 파 봐
+rr> 외부 IP 평판 조회해 봐
+rr> 보고서 pdf로 만들어 줘
+```
+
+분석은 승인 후 별도 작업으로 시작하고 즉시 run 이름을 반환한다. 같은 case의 진행 중이거나 완료된 작업은 재사용한다. CLI를 닫아도 worker는 계속하며, 다시 접속해 `분석 목록`이나 `분석 끝났어?`로 상태를 확인한다. 결과 조회는 `show --json`만 사용한다.
+
+`/case`, `/use`, `/pod`는 대화의 선택을 바꾼다. 최근 6턴과 선택한 Pod를 세션 안에 유지한다. 새 세션에서는 다시 선택한다. `/clear`로 초기화하고 `/quit`으로 종료한다.
+
+모델 없이 흐름을 확인하려면:
+
+```bash
+python cli.py --config ./config.toml --offline --once "덤프 뭐 있어?"
+python cli.py --config ./config.toml --offline --run previous-w1 --once "전체 요약"
+```
+
+`--offline`은 제한된 규칙 기반 라우터다. Ollama 모델의 성능을 대신 측정하지 않으며 CodeAct를 생성하지 않는다. `--once`에서는 승인이 필요한 작업을 실행하지 않고 미리보기만 출력한다.
+
+## 구현 범위
+
+| 경로 | 구현 |
+| --- | --- |
+| 서버 관리 | 덤프 등록, run 목록, 디스크와 메모리, 감사 기록, 로그와 보고서 정리 |
+| 분석 | 실제 입력 검사, 앱 승인, 백그라운드 worker, 종료 코드, 시간 제한, 재시작 후 상태 조회 |
+| 고정 조회 | PDF의 10개 유형, 추가 세부 조회, 페이지 제한, 근거 ID, 원본 결과 해시, 비밀값 가리기 |
+| CodeAct | Docker 격리, stdout/stdin 도구 중계, 현재 run에 한정한 읽기, 코드와 결과 해시 기록 |
+| IOC | 관측한 공개 지표만 추출, 정확한 전송 목록 승인 후 VT, AbuseIPDB, MalwareBazaar 조회 |
+| 보고서 | 저장된 근거로 PDF와 HTML 생성, 근거 검증, 한국어, 파일 해시와 감사 기록 |
+
+`--mcp`는 실제 Python MCP SDK의 stdio 서버에 연결한다. 기본 모드는 동일한 서비스 구현을 프로세스 안에서 호출한다. 두 모드의 승인과 조회 정책은 같다. MCP 서버는 외부 HTTP 포트를 열지 않는다.
+
+모델 응답에 근거 ID만 붙었다고 판정을 인정하지 않는다. 현재는 근거에서 복사한 발췌문만 설명과 보고서 요약에 허용한다. 검증 실패 시 실제 구조화된 관측을 출력하고, 보고서 요약은 한 번 재시도한 뒤 제외한다. 추론 수준과 복원 범위는 rrudrok 값을 유지한다.
+
+## 승인과 데이터
+
+분석 시작, 정리, 외부 조회는 앱이 구체적 대상을 보여 주고 y/N을 받는다. 승인 대기 중 입력한 자연어와 모델의 “승인됨” 문장은 승인으로 해석하지 않는다. 승인 토큰은 한 번만 사용하며 입력과 정리 대상이 바뀌면 다시 확인한다.
+
+덤프와 분석 결과는 정리 대상이 아니다. 정리는 앱 로그 또는 보고서를 `state/trash/<recovery_id>/`로 옮긴다. 복구가 필요하면 이 디렉터리에서 원래 위치로 돌려놓는다.
+
+IOC API 키는 환경변수로만 전달한다.
+
+```bash
+export VIRUSTOTAL_API_KEY='...'
+export ABUSEIPDB_API_KEY='...'
+export MALWAREBAZAAR_API_KEY='...'
+```
+
+파일 업로드는 구현하지 않는다. 내부 IP, 로컬 도메인, 토큰과 URL 경로는 외부 조회에 넣지 않는다. `audit.db`에는 호출 인자, 결과 해시, 가려진 생성 코드를 저장하고, 근거 테이블에는 제한된 조회 결과를 저장한다. API 키는 기록하지 않는다.
+
+기본 CodeAct 제한은 실행 60초, 도구 호출 30회, 질문당 코드 생성 8회, 출력 4KB다. 네트워크, 호스트 마운트, Docker 소켓은 전달하지 않는다. 메모리에서 추출한 페이로드를 실행하거나 역직렬화하지 않는다.
+
+## 검증
+
+```bash
+python -m unittest discover -s tests -v
+python scripts/evaluate_router.py --config config.toml --offline
+python scripts/evaluate_router.py --config config.toml
+```
+
+실제 로컬 결과를 검사하는 절차와 확인된 환경은 `VALIDATION.md`에 기록한다. 최종 11월 19일 레플리카 W1 원본은 이 폴더에 없으므로, 이전 T2 DB로 확인한 CLI 연결을 최종 실험 재검증으로 해석하지 않는다.
+
+## 파일
+
+`agent/`는 라우터와 다섯 경로, `mcp_server/`는 신뢰 경계와 도구, `sandbox/`는 Docker 실행기다. 보고서 템플릿은 `mcp_server/templates/report.html.j2`, 모델과 외부 조회 설정은 `config.toml`에 있다. 원래 rrudrok Rust 소스는 수정하지 않았다.
+
+## EC2 배포 도구
+
+`deploy/setup_ec2.sh`와 `deploy/preflight.py`는 Ubuntu에서 환경을 확인한다. 설치 스크립트는 기본 읽기 전용이며 `--apply`일 때만 적용한다. Docker는 새 브리지나 iptables 규칙을 만들지 않고, Ollama는 loopback과 CPU 실행으로 제한한다. 기존 K3s의 bundled containerd, 사용자 그룹, 보안 그룹을 변경하지 않는다.
+
+모델 예산은 `--model qwen3:1.7b --ollama-memory 4G --ollama-cpus 2`처럼 명시할 수 있다. 이는 Ollama의 예산이며 CodeAct 컨테이너는 계속 1CPU·512MB다. CPU 서버에서 긴 코드 생성이 필요하면 서버 설정의 `[model] timeout_s = 180`으로 응답 대기를 조정한다. 기본값은 90초이며 정수 1~300초만 허용한다. 컨테이너 실행 시간 제한은 60초다.
+
+`deploy/install_collectors.sh`는 고정 해시의 실제 PodDump·KernelDump를 설치한다. `deploy/build_rrudrok.sh`는 별도로 검증한 f5a46fe 소스와 Rust 1.97.1로 Linux 실행 파일을 빌드한다. 현재 커널의 디버그 패키지가 일반 저장소에 없었던 2026-11-24 배포에는 `deploy/complete_symbols.sh`를 사용했다. 이 파일은 특정 커널과 Canonical 빌드에 고정되어 있으며 패키지 해시와 실행 커널의 Build ID를 모두 검사한다.
+
+`deploy/capture-smoke.sh`는 기존 Pod를 지정하거나 명시적으로 검증용 Pod를 만든 뒤 새 증거 디렉터리에 실제 덤프를 수집한다. 원자적 스냅샷과 전체 물리 메모리 수집 여부를 별도로 기록한다. `deploy/ssm_transfer.py`는 CloudShell의 기존 AWS 권한으로 소스를 분할 전송하고 원격 해시를 확인한다.
+
+분석 완료 후 실제 로컬 모델·MCP·Docker 중계·보고서를 검사한다.
+
+```bash
+sudo .venv/bin/python deploy/verify_live.py \
+  --config config.server.toml --run RUN_ID \
+  --codeact-iterations 8 --output /data/rr-agent/state/live-verification.json
+```
+
+이 검사는 새 분석이나 외부 IOC 조회를 시작하지 않는다. 모델의 실패·미검증 결과도 JSON에 보존한다. 측정한 배포 상태와 한계는 `VALIDATION.md`와 프로젝트의 `context/ec2-deployment-context.json`에 기록한다.
