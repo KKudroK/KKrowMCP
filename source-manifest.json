@@ -1,5 +1,5 @@
 {
-  "scope": "2026-11-25 authored fixes: human CLI rendering, evidence-pointer CodeAct, GPT-OSS transport. 125 local tests passed; latest live verification pending.",
+  "scope": "2026-11-25: human CLI rendering, actual evidence pointer CodeAct, GPT-OSS transport. Source47722f3 verified on EC2;125localtests;111EC2tests0fail1skip;3realCLI prompts succeeded. CodeAct127.114s;30s goal not met. EC2 stopped.",
   "files": {
     "rr-agent/.gitignore": "b0fe5ce6e052b2b83751ea75a68bc698fde32cd248cae19884be03ddef89458d",
     "rr-agent/agent/__init__.py": "550be1aa0ce0208ce7e7f9cf2267273bcb1f0172a79db661680a66c17a345606",
@@ -55,10 +55,12 @@
     "rr-agent/tests/test_router.py": "17536176f8af971ac0535c0305dca7517ab34983b306b2299e7dfd9aafa843d9",
     "rr-agent/tests/test_sandbox.py": "208c6ff07d0aebbc71c35c237f99bc203979dda0454eca9e70b7265210f4a445",
     "rr-agent/tests/test_service.py": "868c76cfc127375fe8095f2af26251a09974dd8f2ddd31e318fdbef4f2ded73f",
-    "rr-agent/VALIDATION.md": "204a999bf31c212d71c683e7df7f3599ee3e5274111ab76943277b910f3498e8",
+    "rr-agent/VALIDATION.md": "aa9b5ba3f84ecb347c9be5cfbe38c6968eb7edb817057a560b676e588c650d56",
     "rr-agent/tests/test_model_transport.py": "2292753a6a343b67909eafefb45bf89b564db96f9b29a7ee9edb36bb1cd986fb",
     "rr-agent/agent/evidence.py": "649b663903ba06df6c7f7c9a6f483532d5ba6f9be95000c8fba390716d1f72db",
     "rr-agent/agent/presentation.py": "884674abe4e3d87276f1f8c1b397f28852a23def9d276b6691df134cc2f6d9fe",
-    "rr-agent/tests/test_presentation.py": "edffab7aaeb07d7d8b0943d1729ad08d925750a4e815df63ccce87b8b0009b44"
+    "rr-agent/tests/test_presentation.py": "edffab7aaeb07d7d8b0943d1729ad08d925750a4e815df63ccce87b8b0009b44",
+    "rr-agent/validation/ec2-fix-20261125.json": "54d83996c6acfbe9ae09cb06c7f09077881e8695a6f0ba5271689c6b642a9260",
+    "rr-agent/validation/ec2-fix-20261125-check.json": "ef611c0cc5f7a101a279f1253ed46838aaab6cdc8c74cd95a4e06246212bcfbc"
   }
 }
