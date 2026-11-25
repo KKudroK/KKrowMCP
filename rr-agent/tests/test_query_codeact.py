@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from agent import InvestigationAgent
 from agent.cells import query_codeact
 from agent.router import ModelError
+from agent.evidence import EvidenceValidationError, evidence_catalog, render_verified_facts
 
 
 EVIDENCE_ID = "E-1111111111111111"
@@ -218,6 +219,109 @@ class CodeActTests(unittest.TestCase):
         with patch("sandbox.host.CodeActSandbox") as sandbox, self.assertRaises(ModelError):
             query_codeact.run(agent, None)
         sandbox.return_value.execute.assert_not_called()
+
+
+class EvidenceFactsTests(unittest.TestCase):
+    @staticmethod
+    def observation(data, *, truncated=False, **metadata):
+        return {"status": "ok", "evidence": {"id": EVIDENCE_ID, "run_id": "run-one",
+            "view": "sessions", "selector": {"limit": 1, "offset": 0},
+            "truncated": truncated, "data": data, **metadata}}
+
+    @staticmethod
+    def facts(*paths):
+        return [{"evidence_id": EVIDENCE_ID, "path": path} for path in paths]
+
+    def test_scalar_facts_read_actual_values_and_keep_caveats(self):
+        observation = self.observation([{"comm": "k3s-server", "host_pid": 1624,
+            "present": False, "missing": None, "confidence": "MEDIUM", "wire": "unobserved",
+            "reconstruction_status": "partial_content"}], interpretation="presence does not establish causality")
+        result = render_verified_facts(self.facts("/0/comm", "/0/host_pid", "/0/present", "/0/missing"),
+                                       [observation], "run-one")
+        text = result["message"]
+        for value in ("k3s-server", "1624", "false", "null", "MEDIUM", "unobserved", "partial_content", EVIDENCE_ID):
+            self.assertIn(value, text)
+        self.assertIn("조회 범위: limit=1, offset=0", text)
+        self.assertNotIn("HIGH", text)
+
+    def test_paths_and_source_are_checked_without_model_values(self):
+        observation = self.observation([{"comm": "actual"}])
+        bad_facts = [[{"evidence_id": "E-9999999999999999", "path": "/0/comm"}],
+                     [{"evidence_id": EVIDENCE_ID, "path": "/0/comm", "value": "invented"}]]
+        for path in ("/../comm", "/-1/comm", "/01/comm", "/0/missing", "/0/comm/x", "/~2bad", "/1/comm"):
+            bad_facts.append(self.facts(path))
+        for facts in bad_facts:
+            with self.subTest(facts=facts), self.assertRaises(EvidenceValidationError):
+                render_verified_facts(facts, [observation], "run-one")
+        with self.assertRaises(EvidenceValidationError):
+            render_verified_facts(self.facts("/0/comm"), [dict(observation, status="error")], "run-one")
+        observation["evidence"]["run_id"] = "another-run"
+        with self.assertRaises(EvidenceValidationError):
+            render_verified_facts(self.facts("/0/comm"), [observation], "run-one")
+
+    def test_empty_result_is_limited_to_the_returned_selector(self):
+        result = render_verified_facts(self.facts(""), [self.observation([], truncated=True)], "run-one")
+        self.assertIn("부재를 판정할 수 없습니다", result["message"])
+        self.assertNotIn("0건", result["message"])
+        self.assertIn("전체 결과를 나타내지 않습니다", result["message"])
+        self.assertNotIn("세션이 없습니다", result["message"])
+        complete = render_verified_facts(self.facts(""), [self.observation([])], "run-one")
+        self.assertIn("이번 조회 범위에서 0건", complete["message"])
+        with self.assertRaises(EvidenceValidationError):
+            render_verified_facts(self.facts("/0/comm"), [self.observation([])], "run-one")
+
+    def test_pointer_escaping_and_terminal_control_values(self):
+        result = render_verified_facts(self.facts("/a~1b~0c"),
+            [self.observation({"a/b~c": "one\n\x1b[31m"})], "run-one")
+        self.assertIn("one\\n\\u001b[31m", result["message"])
+        self.assertNotIn("\x1b", result["message"])
+
+    def test_conflicting_ids_are_not_silently_overwritten(self):
+        with self.assertRaisesRegex(EvidenceValidationError, "conflicting_evidence_id"):
+            render_verified_facts(self.facts("/0/comm"), [self.observation([{"comm": "a"}]),
+                self.observation([{"comm": "b"}])], "run-one")
+
+    def test_fact_catalog_has_only_existing_paths_and_stays_bounded(self):
+        data = [{"drift_id": "drift:44", "comm": "networkd-dispat", "size_bytes": None,
+                 **{("long_" + "가" * 100 + str(i)): i for i in range(20)}}]
+        catalog = evidence_catalog([self.observation(data)], "run-one")
+        paths = catalog[0]["paths"]
+        self.assertIn("/0/drift_id", paths)
+        self.assertNotIn("/0/process_key", paths)
+        self.assertNotIn("/0/byte_length", paths)
+        self.assertLessEqual(len(json.dumps(catalog, ensure_ascii=False).encode()), 900)
+        shaped = {"status": "ok", "tool_results": [{"tool": "get_result", "result": self.observation(data)}],
+                  "output": "가" * 5000}
+        message = query_codeact._feedback_message({}, shaped, run_id="run-one")
+        self.assertLessEqual(len(message.encode()), 2048)
+        self.assertIn("evidence_catalog", message)
+
+    def test_codeact_uses_checked_facts_and_never_displays_free_claim(self):
+        structured = {"kind": "final", "code": "", "answer": "invented HIGH causal result",
+                      "facts": self.facts("/confidence")}
+        agent, _, service = CodeActTests().make_agent([code(), structured])
+        with patch("sandbox.host.CodeActSandbox") as sandbox:
+            sandbox.return_value.execute.side_effect = CodeActTests.query_in_sandbox
+            result = query_codeact.run(agent, None)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["answer_mode"], "verified_facts")
+        self.assertIn("MEDIUM", result["message"])
+        self.assertNotIn("invented", result["message"])
+        self.assertNotIn("HIGH", result["message"])
+        service.call.assert_called_once()
+
+    def test_bad_final_fields_get_one_repair_then_precise_failure(self):
+        bad = {"kind": "final", "code": "", "answer": "", "facts": self.facts("/missing")}
+        agent, model, service = CodeActTests().make_agent([code(), bad, bad])
+        with patch("sandbox.host.CodeActSandbox") as sandbox:
+            sandbox.return_value.execute.side_effect = CodeActTests.query_in_sandbox
+            result = query_codeact.run(agent, None)
+        self.assertEqual(result["status"], "unverified")
+        self.assertEqual(result["reason"], "pointer_missing")
+        self.assertIn("도구 조회는 성공", result["message"])
+        self.assertIn("pointer_missing", model.calls[2][0][-1]["content"])
+        rejected = [call for call in service.audit.record.call_args_list if call.kwargs.get("status") == "rejected"]
+        self.assertEqual(len(rejected), 2)
 
 
 if __name__ == "__main__":

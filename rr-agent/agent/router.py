@@ -51,7 +51,9 @@ def safe_model_data(value: Any) -> Any:
 
 
 class ModelError(RuntimeError):
-    pass
+    def __init__(self, message, *, code="model_error"):
+        super().__init__(message)
+        self.code = code
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -70,7 +72,46 @@ class OllamaClient:
         if parsed.scheme not in ("http", "https") or parsed.hostname not in ("localhost", "127.0.0.1", "::1") or parsed.username is not None or parsed.password is not None:
             raise ValueError("Ollama host must be a loopback address")
         self.url = host + "/api/chat"
+        # GPT-OSS can emit its built-in Harmony `python` recipient even when
+        # the application requests JSON rather than native tools. In Ollama
+        # 0.40.18 that goes through a tool-argument JSON parser and can fail
+        # before the application receives any content. Raw generation skips
+        # that parser; the app supplies only a final-channel text continuation.
+        self.raw_harmony = config.name.split(":", 1)[0] == "gpt-oss"
+        self.generate_url = host + "/api/generate"
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+    @staticmethod
+    def _harmony_prompt(messages):
+        parts = []
+        for message in messages:
+            if (not isinstance(message, dict) or set(message) != {"role", "content"}
+                    or message["role"] not in ("system", "user", "assistant")
+                    or not isinstance(message["content"], str)):
+                raise ModelError("Unsupported raw conversation message", code="invalid_request")
+            # Evidence/user text must not create a Harmony role, recipient or
+            # channel. Preserve it as visible text, never as a special token.
+            content = message["content"].replace("<|", "< |")
+            role = message["role"]
+            header = role + ("<|channel|>final" if role == "assistant" else "")
+            parts.append(f"<|start|>{header}<|message|>{content}<|end|>")
+        parts.append("<|start|>assistant<|channel|>final<|message|>")
+        return "".join(parts)
+
+    @staticmethod
+    def _error_detail(raw):
+        # Inspect only a bounded local error body to classify it. Never include
+        # server text (which may contain generated code or evidence) in errors.
+        text = raw.decode("utf-8", errors="replace").lower()
+        if any(word in text for word in ("error parsing tool call", "no reverse mapping", "harmony")):
+            return "tool_protocol", "모델의 도구 호출 형식을 해석하지 못했습니다."
+        if any(word in text for word in ("out of memory", "cannot allocate memory", "requires more system memory")):
+            return "memory", "모델 실행에 필요한 메모리가 부족합니다."
+        if any(word in text for word in ("context length", "context window", "input length exceeds")):
+            return "context", "모델 입력이 문맥 한도를 넘었습니다."
+        if any(word in text for word in ("timed out", "timeout", "deadline exceeded")):
+            return "timeout", "모델 서버의 처리 시간이 초과됐습니다."
+        return "http", "모델 요청에 실패했습니다."
 
     def chat(self, messages: list[dict], schema: dict | None = None) -> str:
         payload = {"model": self.config.name, "messages": messages, "stream": False,
@@ -79,7 +120,15 @@ class OllamaClient:
                                                "num_predict": 1024}}
         if schema is not None:
             payload["format"] = schema
-        request = urllib.request.Request(self.url, json.dumps(payload).encode(),
+        url = self.url
+        if self.raw_harmony:
+            payload.pop("messages")
+            payload["raw"] = True
+            payload["prompt"] = self._harmony_prompt(messages)
+            # Thinking would need a different channel protocol. This transport
+            # intentionally requests the final channel only.
+            url = self.generate_url
+        request = urllib.request.Request(url, json.dumps(payload).encode(),
                                          {"Content-Type": "application/json"})
         try:
             # Only a completed model response can lead to tool execution. A
@@ -92,21 +141,60 @@ class OllamaClient:
                     break
                 except urllib.error.HTTPError as exc:
                     status = exc.code
-                    exc.close()  # Do not read, retain or expose an error body.
-                    if attempt == 0 and status in (500, 502, 503, 504):
+                    try:
+                        code, detail = self._error_detail(exc.read(8192))
+                    finally:
+                        exc.close()
+                    if attempt == 0 and code == "http" and status in (500, 502, 503, 504):
                         continue
-                    raise ModelError(f"Ollama HTTP {status}: 모델 요청에 실패했습니다.") from None
+                    raise ModelError(f"Ollama HTTP {status}: {detail}", code=code) from None
             if len(raw) > 2 * 1024 * 1024:
                 raise ModelError("Ollama response exceeded 2 MiB")
             body = json.loads(raw)
-            content = body["message"]["content"]
+            if not isinstance(body, dict):
+                raise ModelError("Ollama response is not an object", code="invalid_response")
+            if "error" in body:
+                code, detail = self._error_detail(json.dumps(body).encode())
+                raise ModelError(detail, code=code)
+            if body.get("done") is False:
+                raise ModelError("Ollama response is incomplete", code="incomplete")
+            if body.get("done_reason") == "length":
+                raise ModelError("모델 출력이 토큰 한도에서 잘렸습니다.", code="token_limit")
+            if self.raw_harmony:
+                if body.get("done") is not True or body.get("done_reason") != "stop":
+                    raise ModelError("Ollama raw response is incomplete", code="incomplete")
+                if body.get("tool_calls"):
+                    raise ModelError("Unexpected native tool call", code="tool_protocol")
+                content = body["response"]
+            else:
+                if not isinstance(body.get("message"), dict):
+                    raise ModelError("Ollama response has no message", code="invalid_response")
+                if body["message"].get("tool_calls"):
+                    raise ModelError("Unexpected native tool call", code="tool_protocol")
+                content = body["message"]["content"]
             if not isinstance(content, str):
                 raise ValueError("message.content is not text")
             if len(content.encode("utf-8")) > 8192:
                 raise ModelError("Ollama content exceeded the 8 KiB generation budget")
+            if self.raw_harmony:
+                if content.endswith("<|return|>"):
+                    content = content[:-len("<|return|>")]
+                if "<|" in content:
+                    raise ModelError("Unexpected Harmony channel or recipient", code="tool_protocol")
+                if schema is not None:
+                    # Application consumers still enforce their own schema.
+                    # Never reinterpret Python, tool calls or partial JSON as
+                    # a successful structured answer.
+                    json.loads(content)
             return content
-        except (OSError, ValueError, KeyError, urllib.error.URLError) as exc:
-            raise ModelError(f"Ollama 응답을 읽을 수 없습니다: {type(exc).__name__}") from exc
+        except TimeoutError:
+            raise ModelError("Ollama 응답 대기 시간이 초과됐습니다.", code="timeout") from None
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, TimeoutError):
+                raise ModelError("Ollama 응답 대기 시간이 초과됐습니다.", code="timeout") from None
+            raise ModelError("Ollama 서버에 연결하지 못했습니다.", code="connection") from None
+        except (OSError, ValueError, KeyError) as exc:
+            raise ModelError(f"Ollama 응답을 읽을 수 없습니다: {type(exc).__name__}", code="invalid_response") from None
 
 
 @dataclass

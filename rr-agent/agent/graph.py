@@ -179,7 +179,7 @@ class InvestigationAgent:
         result = handler.run(self, decision)
         # Resource/approval/status messages come from the app, not an LLM.
         if decision.route == "query" and decision.mode == "fixed" and result.get("status") not in ("error", "clarification"):
-            result = dict(result, message=self.explain(result))
+            result = dict(result, message=self._render_result(result))
         return result
 
     @staticmethod
@@ -268,7 +268,11 @@ class InvestigationAgent:
     def _render_result(result):
         if result.get("message"):
             return str(result["message"])
-        return json.dumps(result, ensure_ascii=False, indent=2)[:12000]
+        from .presentation import render_result
+        rendered = render_result(result)
+        if rendered is not None:
+            return rendered
+        return "결과를 받았지만 이 형식의 요약을 표시하지 못했습니다. --json으로 상세 결과를 확인해 주세요."
 
     def _finish(self, question, result):
         if result.get("status") == "existing_run" and isinstance(result.get("run"), dict):

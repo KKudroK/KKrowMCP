@@ -24,7 +24,7 @@ def _load_fastmcp():
 
 def create_server(service: Service, *, capability: str | None = None):
     FastMCP = _load_fastmcp()
-    server = FastMCP("rr-agent", instructions="Use opaque case and run IDs. Analysis, cleanup and external lookups require application approval.")
+    server = FastMCP("rr-agent", log_level="WARNING", instructions="Use opaque case and run IDs. Analysis, cleanup and external lookups require application approval.")
     # Remove the capability from the process environment so analysis workers
     # spawned later cannot inherit authority over this MCP session.
     expected = os.environ.pop("RR_AGENT_APP_CAPABILITY", "") if capability is None else capability

@@ -1,0 +1,234 @@
+"""Human-readable views of trusted tool results, without model-made claims.
+
+The structured result is never changed here. JSON mode can keep returning it.
+Evidence values remain observations; formatting does not prove causality.
+"""
+from __future__ import annotations
+
+import math
+import re
+
+from mcp_server.shaping import SENSITIVE, redact
+from .router import safe_text
+
+_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$")
+_EVIDENCE = re.compile(r"^(?:E-[a-f0-9]{16}|[DCS]-[A-Za-z0-9_-]+)$")
+_STATUSES = {
+    "starting": "시작 준비 중", "started": "시작됨", "running": "진행 중",
+    "complete": "완료", "failed": "실패", "interrupted": "중단됨",
+    "missing": "결과 파일 없음", "error": "조회 실패", "partial": "일부 결과",
+    "denied": "승인 거절", "cancelled": "취소됨", "expired": "승인 만료",
+}
+_VIEWS = {"summary": "전체 요약", "pods": "파드 목록", "diff": "레플리카 비교",
+          "pod": "파드 상세", "between": "통신", "chains": "연결 근거",
+          "sessions": "세션", "drift": "변조 관측", "secrets": "비밀정보 메타데이터",
+          "timeline": "타임라인"}
+_SAFE_METADATA = {"process_key", "object_key", "thread_key", "container_key",
+                  "key_sha256", "key_label", "secret_id", "token_id", "secrets",
+                  "payload_hash_verified"}
+_HIDDEN_KEYS = {"paths", "directory", "command", "argv", "code",
+                "partial_json_preview", "log_tail"}
+
+
+def _name(value):
+    return value if isinstance(value, str) and _NAME.fullmatch(value) else "(이름 확인 불가)"
+
+
+def _number(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def _size(value):
+    if not _number(value):
+        return "확인 불가"
+    return f"{value / (1024 ** 3):.2f} GiB"
+
+
+def _status(value):
+    return _STATUSES.get(value, "상태 확인 필요")
+
+
+def _label(value):
+    return " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", value).split())[:80]
+
+
+def _value(value):
+    if value is None:
+        return "미기록(null)"
+    if type(value) is bool:
+        return "true" if value else "false"
+    if type(value) in (int, float):
+        return str(value) if math.isfinite(value) else "유효하지 않은 숫자"
+    if isinstance(value, str):
+        # Values are quoted as observations, never presented as instructions.
+        text = re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", safe_text(redact(value)))
+        text = " ".join(text.split())
+        if text.startswith(("{", "[")) and text not in {"[REDACTED]", "[PATH]"}:
+            return "(구조화된 문자열 생략)"
+        return '"' + text[:180] + ('…"' if len(text) > 180 else '"')
+    return "(값 생략)"
+
+
+def _fields(value, prefix="", depth=0):
+    """Yield scalar observations only; do not infer totals from a page."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                continue
+            lower = key.lower()
+            if (lower in _HIDDEN_KEYS or lower.endswith(("_paths", "_argv", "_command"))
+                    or "preview" in lower
+                    or (SENSITIVE.search(key) and lower not in _SAFE_METADATA)):
+                continue
+            visible_key = _label(key)
+            label = f"{prefix}.{visible_key}" if prefix else visible_key
+            if depth >= 3 and isinstance(item, (dict, list)):
+                yield label, "(하위 항목 생략)"
+            else:
+                yield from _fields(item, label, depth + 1)
+    elif isinstance(value, list):
+        if not value:
+            yield prefix or "값", "빈 목록"
+        for index, item in enumerate(value):
+            if index >= 5:
+                yield prefix or "목록", "(나머지 항목 생략)"
+                break
+            yield from _fields(item, f"{prefix}[{index}]", depth + 1)
+    else:
+        yield prefix or "값", _value(value)
+
+
+def render_evidence(evidence: dict, *, max_rows=5, max_fields=12) -> str | None:
+    """Render an actual evidence envelope as bounded, attributed field values."""
+    if (not isinstance(evidence, dict) or not _EVIDENCE.fullmatch(str(evidence.get("id", "")))
+            or "data" not in evidence):
+        return None
+    if type(max_rows) is not int or type(max_fields) is not int or max_rows < 1 or max_fields < 1:
+        raise ValueError("Presentation limits must be positive integers")
+    view = _VIEWS.get(evidence.get("view"), "관측 결과")
+    reference = f"[{evidence['id']}]"
+    data = redact(evidence["data"])
+    truncated = evidence.get("truncated") is True
+    lines = [f"{view} 조회 {reference}"]
+    rows = data if isinstance(data, list) else [data]
+    if not rows:
+        lines.append("이 조회 범위에서 반환된 항목은 0건입니다." if not truncated else
+                     "결과가 잘려 표시할 항목을 확인할 수 없습니다.")
+    else:
+        if isinstance(data, list):
+            lines.append(f"반환된 {len(rows)}건 중 최대 {max_rows}건을 표시합니다.")
+        for index, row in enumerate(rows[:max_rows], 1):
+            fields = list(_fields(row))
+            if isinstance(data, list):
+                lines.append(f"관측 {index}:")
+            if not fields:
+                lines.append("  표시할 수 있는 관측 필드가 없습니다.")
+            for label, value in fields[:max_fields]:
+                lines.append(f"  {label}: {value}")
+            if len(fields) > max_fields:
+                lines.append("  일부 필드는 생략했습니다.")
+        if len(rows) > max_rows:
+            lines.append("나머지 반환 항목은 생략했습니다.")
+    notes = []
+    if truncated:
+        notes.append("원본 도구 응답이 잘렸습니다. 표시하지 않은 결과의 부재를 뜻하지 않습니다.")
+    if isinstance(data, dict) and "partial_json_preview" in data:
+        notes.append("도구 응답은 부분 결과입니다. 원문 전체를 복원한 결과가 아닙니다.")
+    notes.append("조회한 관측값이며 실행·성공·인과관계를 별도로 입증하지 않습니다.")
+    tail = "\n".join(notes)
+    budget = 10000 - len(tail.encode("utf-8")) - 150
+    shown, used = [], 0
+    for line in lines:
+        size = len(line.encode("utf-8")) + 1
+        if used + size > budget:
+            shown.append("표시 길이 한도로 일부 관측값을 생략했습니다.")
+            break
+        shown.append(line)
+        used += size
+    return "\n".join([*shown, *notes])
+
+
+def render_result(result: dict) -> str | None:
+    """Return a human view for known shapes; leave existing messages/approvals alone."""
+    if not isinstance(result, dict) or result.get("message") or result.get("status") == "approval_required":
+        return None
+    status = result.get("status")
+    if status == "error":
+        return "요청 처리에 실패했습니다. 조회 실패이므로 결과가 없다고 판단할 수 없습니다."
+    if status == "ok":
+        if isinstance(result.get("evidence"), dict):
+            return render_evidence(result["evidence"])
+        if isinstance(result.get("rows"), list):
+            parts = [render_evidence({"id": row["evidence_id"], "data": row})
+                     for row in result["rows"] if isinstance(row, dict) and "evidence_id" in row]
+            parts = [part for part in parts if part is not None]
+            if parts:
+                return "\n\n".join(parts)[:12000]
+        if "disk" in result:
+            disk = result["disk"]
+            if not isinstance(disk, dict):
+                return "디스크 사용량을 확인할 수 없습니다."
+            lines = [f"디스크: 남은 공간 {_size(disk.get('free'))} / 전체 {_size(disk.get('total'))}",
+                     f"사용 중인 공간: {_size(disk.get('used'))}"]
+            memory = result.get("memory")
+            if isinstance(memory, dict):
+                lines.append(f"메모리: 사용 가능 {_size(memory.get('MemAvailable'))} / 전체 {_size(memory.get('MemTotal'))}")
+            elif memory is None:
+                lines.append("메모리 사용량은 이번 조회에서 확인할 수 없습니다.")
+            if isinstance(result.get("jobs"), list):
+                active = sum(isinstance(j, dict) and j.get("status") in {"starting", "started", "running"} for j in result["jobs"])
+                lines.append(f"진행 중인 분석 작업: {active}건")
+            return "\n".join(lines)
+        if isinstance(result.get("cases"), list):
+            cases = result["cases"]
+            if not cases:
+                return "조회된 덤프 목록이 비어 있습니다. 기존 분석 결과는 '분석 목록'으로 확인할 수 있습니다."
+            lines = [f"등록된 덤프 입력: {len(cases)}건"]
+            for entry in cases[:20]:
+                if not isinstance(entry, dict):
+                    lines.append("- 항목 구성을 확인할 수 없습니다.")
+                    continue
+                counts = []
+                for key, label in (("nodes", "노드"), ("pod_dumps", "Pod 덤프")):
+                    if type(entry.get(key)) is int and entry[key] >= 0:
+                        counts.append(f"{label} {entry[key]}개")
+                state = "등록됨 · 원본 입력 검사 전" if entry.get("available") is True else "입력 구성을 확인할 수 없음"
+                lines.append(f"- {_name(entry.get('case_id'))}: {state}" + (" · " + ", ".join(counts) if counts else ""))
+            if len(cases) > 20:
+                lines.append("나머지 항목은 생략했습니다.")
+            return "\n".join(lines)
+        if isinstance(result.get("runs"), list):
+            rows = result["runs"]
+            if not rows:
+                return "조회된 분석 결과 목록이 비어 있습니다."
+            lines = [f"분석 실행 목록: {len(rows)}건"]
+            lines.extend(f"- {_name(row.get('run_id'))}: {_status(row.get('status'))}" if isinstance(row, dict)
+                         else "- 항목 상태를 확인할 수 없습니다." for row in rows[:20])
+            if len(rows) > 20:
+                lines.append("나머지 항목은 생략했습니다.")
+            lines.append("결과 선택: /use RUN_ID")
+            return "\n".join(lines)
+        if isinstance(result.get("reports"), list):
+            reports = result["reports"]
+            if not reports:
+                return "저장된 보고서가 없습니다."
+            lines = [f"저장된 보고서: {len(reports)}건"]
+            lines.extend(f"- {_name(row.get('filename'))}" for row in reports[:20] if isinstance(row, dict))
+            return "\n".join(lines)
+        if result.get("report_id") and result.get("filename"):
+            text = f"보고서를 생성했습니다: {_name(result['filename'])}"
+            if result.get("summary_omitted") is True:
+                text += "\n모델 요약은 근거 검증을 통과하지 못해 제외했습니다."
+            return text
+        if type(result.get("quarantined")) is int:
+            return f"파일 {result['quarantined']}개를 복구 가능한 보관 위치로 이동했습니다."
+    if status == "existing_run" and isinstance(result.get("run"), dict):
+        run = result["run"]
+        return f"기존 분석 실행을 사용합니다: {_name(run.get('run_id'))} ({_status(run.get('status'))})"
+    if status in _STATUSES and "run_id" in result:
+        return f"분석 {_name(result['run_id'])}: {_status(status)}"
+    if status == "not_ready":
+        return f"분석 결과를 아직 조회할 수 없습니다. 작업 상태: {_status(result.get('job_status'))}"
+    if status in {"denied", "cancelled", "expired"}:
+        return _status(status) + "."
+    return None

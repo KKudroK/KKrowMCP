@@ -197,6 +197,15 @@ class AgentTests(unittest.TestCase):
         self.assertNotIn("Confirmed HIGH", result["message"])
         self.assertIn("MEDIUM", result["message"])
 
+    def test_fixed_view_formats_actual_fields_without_second_model_call(self):
+        model = FakeModel([json.dumps({"route": "query", "view": "drift"})])
+        agent = InvestigationAgent(self.service, model_client=model)
+        agent.handle("/use run-one")
+        result = agent.handle("변조 결과를 보여줘")
+        self.assertEqual(len(model.messages), 1)
+        self.assertIn("MEDIUM", result["message"])
+        self.assertFalse(result["message"].startswith("{"))
+
     def test_source_excerpt_can_be_shown(self):
         self.agent.handle("/use run-one")
         self.agent.handle("memfd 있어?")
