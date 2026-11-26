@@ -127,8 +127,8 @@ class AnswerNode:
         if status == "error":
             return self._error(question, result, model_route)
         if model_route and status == "ok" and result.get("answer_mode") in ("verified_facts", "source_excerpts"):
-            # CodeAct: the app already read the values from the sources; the
-            # model only phrases them. Rejected prose keeps the read values.
+            # CodeAct: the agent code already read the values from the sources;
+            # the model only phrases them. Rejected prose keeps the read values.
             written = self._write_codeact(question, result)
             if written:
                 return written, "model"

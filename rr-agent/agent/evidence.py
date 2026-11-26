@@ -167,8 +167,8 @@ def render_verified_facts(facts, observations, run_id):
         raise EvidenceValidationError("facts_output_too_large")
     return {"message": message, "facts": [{"evidence_id": i, "path": p} for i, p, _ in selected],
             "evidence_ids": source_ids,
-            # Values the app itself read from the sources; the answer node may
-            # phrase them, never replace them.
+            # Values the agent code read from the sources (not the model or the
+            # sandbox); the answer node may phrase them, never replace them.
             "values": [{"evidence_id": i, "path": p, "value": t} for i, p, t in selected]}
 
 
