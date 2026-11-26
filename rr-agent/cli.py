@@ -22,9 +22,19 @@ def _reader():
 
 def _display(result):
     if result.get("status") == "approval_required":
-        print("[승인 필요] " + json.dumps(result["approval"], ensure_ascii=False, indent=2))
+        # The answer node writes what will happen; JSON stays available via --json.
+        from agent.approve import approval_prompt
+        print(result.get("message") or approval_prompt(result.get("approval", {})))
     else:
-        print(result.get("message") or json.dumps(result, ensure_ascii=False, indent=2))
+        print(result.get("message") or "결과를 표시하지 못했습니다. --json으로 상세 결과를 확인해 주세요.")
+
+
+def _warm_up(agent):
+    """Load the model in the background so the first question is not a cold start."""
+    import time
+    started = time.monotonic()
+    ready = agent.warm_up()
+    print(f"\n모델 준비 완료 ({time.monotonic() - started:.0f}초)" if ready else "\n모델을 미리 올리지 못했습니다. 첫 질문이 느릴 수 있습니다.")
 
 
 def _close(service):
@@ -86,6 +96,9 @@ def main(argv=None):
     with output_context:
         monitor_thread = threading.Thread(target=monitor, name="rr-agent-jobs", daemon=True)
         monitor_thread.start()
+        if not args.offline:
+            print("모델을 메모리에 올리는 중입니다. 준비되기 전에 물어보면 첫 답이 늦을 수 있습니다.")
+            threading.Thread(target=_warm_up, args=(agent,), name="rr-agent-warmup", daemon=True).start()
         try:
             while True:
                 try:

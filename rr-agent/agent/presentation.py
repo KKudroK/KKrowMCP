@@ -148,6 +148,82 @@ def render_evidence(evidence: dict, *, max_rows=5, max_fields=12) -> str | None:
     return "\n".join([*shown, *notes])
 
 
+_IOC_LABELS = {"ip": "IP", "domain": "도메인", "md5": "해시", "sha1": "해시", "sha256": "해시"}
+_PROVIDERS = {"virustotal": "VirusTotal", "abuseipdb": "AbuseIPDB", "malwarebazaar": "MalwareBazaar"}
+_IOC_VALUE = re.compile(r"^[A-Za-z0-9.:_-]{1,253}$")
+
+
+def _count(value):
+    return type(value) is int and value >= 0
+
+
+def _ioc_value(item):
+    if not isinstance(item, dict):
+        return "(값 확인 불가)", "기타"
+    value = item.get("value")
+    text = value if isinstance(value, str) and _IOC_VALUE.fullmatch(value) else "(값 확인 불가)"
+    return text, _IOC_LABELS.get(item.get("type"), "기타")
+
+
+def render_ioc_items(items: list) -> str:
+    """Indicators extracted locally from stored evidence (nothing was sent out)."""
+    if not items:
+        return ("외부 조회에 쓸 공개 지표가 없습니다. 통신·세션 같은 결과를 먼저 조회하면 "
+                "그 안의 공개 IP·도메인·해시를 찾습니다.")
+    lines = [f"관측된 공개 지표: {len(items)}개 (아직 외부로 보내지 않았습니다)"]
+    for item in items[:30]:
+        value, label = _ioc_value(item)
+        refs = item.get("evidence_ids") if isinstance(item, dict) and isinstance(item.get("evidence_ids"), list) else []
+        lines.append(f"- {label}: {value}" + (f" (근거 {len(refs)}건)" if refs else ""))
+    if len(items) > 30:
+        lines.append("나머지 항목은 생략했습니다.")
+    lines.append("외부 평판까지 보려면 '평판 조회해 줘'라고 요청해 주세요. 보내기 전에 승인을 묻습니다.")
+    return "\n".join(lines)
+
+
+def render_iocs(results: list) -> str:
+    """External reputation results: the services' own numbers, not a local verdict."""
+    lines = [f"외부 평판 조회 결과: {len(results)}건"]
+    for row in results[:30]:
+        if not isinstance(row, dict):
+            lines.append("- 항목 구성을 확인할 수 없습니다.")
+            continue
+        value, label = _ioc_value(row.get("item"))
+        provider_key = row.get("provider")
+        provider = _PROVIDERS.get(provider_key, "외부 서비스")
+        status = row.get("status")
+        data = row.get("data") if isinstance(row.get("data"), dict) else {}
+        if status == "ok" and provider_key == "virustotal":
+            stats = data.get("last_analysis_stats") if isinstance(data.get("last_analysis_stats"), dict) else {}
+            parts = [f"{name} {stats[key]}" for key, name in (("malicious", "악성"), ("suspicious", "의심"),
+                                                              ("harmless", "정상"), ("undetected", "미탐지"))
+                     if _count(stats.get(key))]
+            detail = " · ".join(parts) or "판정 수치 없음"
+            extra = [_label(data[k]) for k in ("country", "as_owner") if isinstance(data.get(k), str)]
+            if extra:
+                detail += " · " + " ".join(extra)
+        elif status == "ok" and provider_key == "abuseipdb":
+            score, total = data.get("abuseConfidenceScore"), data.get("totalReports")
+            detail = (f"신고 점수 {score}" if _count(score) else "신고 점수 없음") + (f" · 신고 {total}건" if _count(total) else "")
+        elif status == "ok" and provider_key == "malwarebazaar":
+            matches = data.get("matches") if isinstance(data.get("matches"), list) else []
+            signatures = [_label(m["signature"]) for m in matches if isinstance(m, dict) and isinstance(m.get("signature"), str)]
+            detail = f"등록된 샘플 {len(matches)}건" + (f" · {signatures[0]}" if signatures else "")
+        elif status == "not_found":
+            detail = "기록 없음"
+        elif status == "unavailable":
+            detail = "API 키가 설정되지 않아 조회하지 않음"
+        elif status == "unsupported":
+            detail = "이 서비스에서 조회하지 않는 종류"
+        else:
+            detail = "조회 실패" + (f" (HTTP {row['http_status']})" if _count(row.get("http_status")) else "")
+        lines.append(f"- {value} ({label}) · {provider}: {detail}")
+    if len(results) > 30:
+        lines.append("나머지 항목은 생략했습니다.")
+    lines.append("※ 평판은 외부 서비스의 판정입니다. 이 분석에서 실행이나 침해를 입증하지 않습니다.")
+    return "\n".join(lines)
+
+
 def render_result(result: dict) -> str | None:
     """Return a human view for known shapes; leave existing messages/approvals alone."""
     if not isinstance(result, dict) or result.get("message") or result.get("status") == "approval_required":
@@ -222,6 +298,10 @@ def render_result(result: dict) -> str | None:
             return text
         if type(result.get("quarantined")) is int:
             return f"파일 {result['quarantined']}개를 복구 가능한 보관 위치로 이동했습니다."
+        if isinstance(result.get("results"), list):
+            return render_iocs(result["results"])
+        if isinstance(result.get("items"), list) and "run_id" in result:
+            return render_ioc_items(result["items"])
     if status == "existing_run" and isinstance(result.get("run"), dict):
         run = result["run"]
         return f"기존 분석 실행을 사용합니다: {_name(run.get('run_id'))} ({_status(run.get('status'))})"

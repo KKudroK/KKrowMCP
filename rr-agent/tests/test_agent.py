@@ -197,14 +197,26 @@ class AgentTests(unittest.TestCase):
         self.assertNotIn("Confirmed HIGH", result["message"])
         self.assertIn("MEDIUM", result["message"])
 
-    def test_fixed_view_formats_actual_fields_without_second_model_call(self):
-        model = FakeModel([json.dumps({"route": "query", "view": "drift"})])
+    def test_fixed_view_answer_node_writes_checked_model_text(self):
+        # Router and answer node are the two model calls every query passes.
+        answer = "변조 조회에서 confidence는 MEDIUM, wire는 unobserved로 기록돼 있습니다 [D-1]"
+        model = FakeModel([json.dumps({"route": "query", "view": "drift"}), answer])
         agent = InvestigationAgent(self.service, model_client=model)
         agent.handle("/use run-one")
         result = agent.handle("변조 결과를 보여줘")
-        self.assertEqual(len(model.messages), 1)
-        self.assertIn("MEDIUM", result["message"])
+        self.assertEqual(len(model.messages), 2)
+        self.assertEqual(result["answer_node"], "model")
+        self.assertTrue(result["message"].startswith(answer))
         self.assertFalse(result["message"].startswith("{"))
+
+    def test_fixed_view_falls_back_to_fields_when_model_answer_fails(self):
+        model = FakeModel([json.dumps({"route": "query", "view": "drift"}), "변조가 3건 확인됐습니다 [D-1]"])
+        agent = InvestigationAgent(self.service, model_client=model)
+        agent.handle("/use run-one")
+        result = agent.handle("변조 결과를 보여줘")
+        self.assertEqual(result["answer_node"], "fixed")
+        self.assertIn("MEDIUM", result["message"])
+        self.assertNotIn("3건", result["message"])
 
     def test_source_excerpt_can_be_shown(self):
         self.agent.handle("/use run-one")
