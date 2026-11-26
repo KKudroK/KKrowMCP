@@ -80,6 +80,23 @@ class OllamaClient:
         self.raw_harmony = config.name.split(":", 1)[0] == "gpt-oss"
         self.generate_url = host + "/api/generate"
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+        # Keep the model resident between questions; reloading 10+ GB from disk
+        # on CPU servers costs minutes. -1 means "never unload" in Ollama.
+        self.keep_alive = getattr(config, "keep_alive", -1)
+        if type(self.keep_alive) is not int and not (isinstance(self.keep_alive, str) and re.fullmatch(r"-?\d+[smh]?", self.keep_alive)):
+            raise ValueError("Ollama keep_alive must be an integer (seconds, -1 = keep loaded) or a duration such as 30m")
+
+    def warm(self) -> bool:
+        """Load the model without generating, so the first question is not a cold start."""
+        payload = {"model": self.config.name, "prompt": "", "stream": False, "keep_alive": self.keep_alive}
+        request = urllib.request.Request(self.generate_url, json.dumps(payload).encode(),
+                                         {"Content-Type": "application/json"})
+        try:
+            with self.opener.open(request, timeout=self.timeout_s) as response:
+                body = json.loads(response.read(64 * 1024))
+            return isinstance(body, dict) and "error" not in body
+        except (OSError, ValueError, ModelError):
+            return False
 
     @staticmethod
     def _harmony_prompt(messages):
@@ -115,7 +132,8 @@ class OllamaClient:
 
     def chat(self, messages: list[dict], schema: dict | None = None) -> str:
         payload = {"model": self.config.name, "messages": messages, "stream": False,
-                   "think": False, "options": {"temperature": self.config.temperature,
+                   "think": False, "keep_alive": self.keep_alive,
+                   "options": {"temperature": self.config.temperature,
                                                "num_ctx": self.config.num_ctx,
                                                "num_predict": 1024}}
         if schema is not None:

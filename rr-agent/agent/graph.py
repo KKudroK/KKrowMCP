@@ -6,6 +6,7 @@ import uuid
 from typing import TypedDict
 from dataclasses import asdict
 
+from .answer import AnswerNode
 from .router import ModelError, OllamaClient, RouteDecision, Router, bounded_text, safe_model_data, safe_text
 from .state import AgentState, initial_state
 
@@ -24,6 +25,7 @@ class InvestigationAgent:
         self.offline = offline
         self.model = model_client if model_client is not None else None if offline else OllamaClient(service.config.model)
         self.router = Router(self.model, offline=offline)
+        self.answer = AnswerNode(self)
         self.state: AgentState = initial_state()
         self.session_id = uuid.uuid4().hex
         self._graph = self._build_graph()
@@ -52,16 +54,23 @@ class InvestigationAgent:
             consent = interrupt_for_approval(result["approval"])
             return {"result": self.service.approve(result["approval"]["id"], consent)}
 
+        def answer(state):
+            return {"result": self._answered(state["question"], state["result"])}
+
+        # Every question passes exactly two common nodes: route first, answer last.
         graph.add_node("route", route)
         graph.add_node("application_approval", approve)
+        graph.add_node("answer", answer)
         graph.add_edge(START, "route")
         routes = ("server", "analyze", "query", "ioc", "report")
         for cell in routes:
             graph.add_node(cell, execute_cell)
-            graph.add_conditional_edges(cell, lambda state: "application_approval" if state["result"].get("status") == "approval_required" else END)
-        graph.add_conditional_edges("route", lambda state: END if state["result"] else state["decision"]["route"],
-                                    {**{cell: cell for cell in routes}, END: END})
-        graph.add_edge("application_approval", END)
+            graph.add_conditional_edges(cell, lambda state: "application_approval" if state["result"].get("status") == "approval_required" else "answer",
+                                        {"application_approval": "application_approval", "answer": "answer"})
+        graph.add_conditional_edges("route", lambda state: "answer" if state["result"] else state["decision"]["route"],
+                                    {**{cell: cell for cell in routes}, "answer": "answer"})
+        graph.add_edge("application_approval", "answer")
+        graph.add_edge("answer", END)
         return graph.compile(checkpointer=MemorySaver())
 
     def _graph_config(self):
@@ -81,6 +90,7 @@ class InvestigationAgent:
             return {"status": "clarification", "message": "질문을 입력해 주세요."}
         question = question.strip()
         self.state["question"] = question
+        self.state["route"] = None  # set again by the router; stale routes must not label errors
         try:
             command = self._command(question)
             if command is not None:
@@ -93,10 +103,12 @@ class InvestigationAgent:
                 self._graph_pending = "__interrupt__" in snapshot
             if result.get("status") == "approval_required":
                 self.state["pending"] = result["approval"]
-                return result
+                return self._answered(question, result)
             return self._finish(question, result)
-        except (ModelError, ValueError, KeyError, TypeError) as exc:
-            return self._finish(question, {"status": "error", "message": safe_text(str(exc))})
+        except ModelError as exc:
+            return self._finish(question, {"status": "error", "error": safe_text(str(exc)), "error_code": exc.code})
+        except (ValueError, KeyError, TypeError) as exc:
+            return self._finish(question, {"status": "error", "error": safe_text(str(exc))})
 
     run = handle
 
@@ -176,11 +188,8 @@ class InvestigationAgent:
         from .cells import analyze, ioc, query_codeact, query_fixed, report, server
         handler = {"server": server, "analyze": analyze, "ioc": ioc, "report": report,
                    "query": query_codeact if decision.mode == "codeact" else query_fixed}[decision.route]
-        result = handler.run(self, decision)
-        # Resource/approval/status messages come from the app, not an LLM.
-        if decision.route == "query" and decision.mode == "fixed" and result.get("status") not in ("error", "clarification"):
-            result = dict(result, message=self._render_result(result))
-        return result
+        # The answer node turns every cell result into the analyst-facing text.
+        return handler.run(self, decision)
 
     @staticmethod
     def need_run():
@@ -274,6 +283,11 @@ class InvestigationAgent:
             return rendered
         return "결과를 받았지만 이 형식의 요약을 표시하지 못했습니다. --json으로 상세 결과를 확인해 주세요."
 
+    def _answered(self, question, result):
+        """Run the answer node once and record which path wrote the text."""
+        message, source = self.answer.compose(question, result)
+        return dict(result, message=message, answer_node=source)
+
     def _finish(self, question, result):
         if result.get("status") == "existing_run" and isinstance(result.get("run"), dict):
             result = dict(result, run_id=result["run"].get("run_id"))
@@ -281,7 +295,11 @@ class InvestigationAgent:
             self.state["run_id"] = result["run_id"]
             if result.get("status") in ("started", "running"):
                 self.active_runs.add(result["run_id"])
-        message = self._render_result(result)
+        # Commands and the no-LangGraph path reach the answer node here; graph
+        # results already passed it and keep their text.
+        if not result.get("answer_node"):
+            result = self._answered(question, result)
+        message = result["message"]
         statuses = {"ok", "error", "clarification", "approval_required", "starting", "started", "running",
                     "complete", "partial", "failed", "denied", "cancelled", "expired", "existing_run",
                     "not_ready", "unavailable", "unverified", "limited", "timeout", "preview"}
@@ -296,6 +314,12 @@ class InvestigationAgent:
                                     {"role": "assistant", "content": digest_text}))
         self.state["turns"] = self.state["turns"][-12:]
         return dict(result, message=message)
+
+    def warm_up(self):
+        """Load the model into memory before the first question (CLI start)."""
+        if self.offline or self.model is None or not hasattr(self.model, "warm"):
+            return False
+        return self.model.warm()
 
     def poll_notifications(self):
         """Poll jobs started by this session and emit terminal changes once."""
