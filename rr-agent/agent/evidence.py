@@ -166,7 +166,10 @@ def render_verified_facts(facts, observations, run_id):
     if len(message.encode("utf-8")) > 10000:
         raise EvidenceValidationError("facts_output_too_large")
     return {"message": message, "facts": [{"evidence_id": i, "path": p} for i, p, _ in selected],
-            "evidence_ids": source_ids}
+            "evidence_ids": source_ids,
+            # Values the app itself read from the sources; the answer node may
+            # phrase them, never replace them.
+            "values": [{"evidence_id": i, "path": p, "value": t} for i, p, t in selected]}
 
 
 def evidence_catalog(observations, run_id):

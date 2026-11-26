@@ -224,6 +224,41 @@ def render_iocs(results: list) -> str:
     return "\n".join(lines)
 
 
+_AUDIT_TOOLS = {"list_dumps": "덤프 목록", "list_runs": "분석 목록", "server_status": "서버 상태",
+                "check_case": "입력 검사", "start_analysis": "분석 시작 요청", "get_status": "상태 확인",
+                "get_result": "결과 조회", "get_audit": "감사 기록", "cleanup": "정리",
+                "extract_iocs": "지표 추출", "lookup_iocs": "외부 조회 요청", "get_evidence": "근거 조회",
+                "build_report": "보고서 생성", "list_reports": "보고서 목록", "human_approval": "사람 승인",
+                "codeact": "CodeAct 코드 실행"}
+_AUDIT_STATUS = {"ok": "성공", "error": "실패", "approval_required": "승인 대기", "denied": "거절",
+                 "rejected": "검증 거부", "started": "시작됨", "preview": "미리보기", "expired": "만료"}
+
+
+def render_audit(records: list, truncated: bool = False) -> str:
+    """Audit rows as time · action · status; arguments, hashes and code stay in --json."""
+    from datetime import datetime, timedelta, timezone
+    if not records:
+        return "감사 기록이 없습니다."
+    kst = timezone(timedelta(hours=9))
+    lines = [f"감사 기록: 최근 {len(records)}건 (KST)"]
+    for row in records[:20]:
+        if not isinstance(row, dict):
+            lines.append("- 항목 구성을 확인할 수 없습니다.")
+            continue
+        at = row.get("at")
+        when = datetime.fromtimestamp(at, kst).strftime("%m-%d %H:%M:%S") if _number(at) else "시각 확인 불가"
+        tool = row.get("tool")
+        label = _AUDIT_TOOLS.get(tool, _label(tool) if isinstance(tool, str) else "작업")
+        status = row.get("status")
+        state = _AUDIT_STATUS.get(status, _label(status) if isinstance(status, str) else "상태 확인 불가")
+        run = row.get("run_id")
+        lines.append(f"- {when} {label}: {state}" + (f" · {_name(run)}" if isinstance(run, str) and run else ""))
+    if truncated or len(records) > 20:
+        lines.append("나머지 기록은 생략했습니다.")
+    lines.append("인자·결과 해시·생성 코드는 --json으로 볼 수 있습니다.")
+    return "\n".join(lines)
+
+
 def render_result(result: dict) -> str | None:
     """Return a human view for known shapes; leave existing messages/approvals alone."""
     if not isinstance(result, dict) or result.get("message") or result.get("status") == "approval_required":
@@ -298,6 +333,11 @@ def render_result(result: dict) -> str | None:
             return text
         if type(result.get("quarantined")) is int:
             return f"파일 {result['quarantined']}개를 복구 가능한 보관 위치로 이동했습니다."
+        if isinstance(result.get("records"), list):
+            return render_audit(result["records"], result.get("truncated") is True)
+        if "check" in result and isinstance(result.get("case_id"), str):
+            return (f"{_name(result['case_id'])} 덤프의 입력 검사가 오류 없이 끝났습니다. "
+                    "분석을 시작하려면 '분석 시작해'라고 말씀해 주세요. 검사 원문은 --json으로 볼 수 있습니다.")
         if isinstance(result.get("results"), list):
             return render_iocs(result["results"])
         if isinstance(result.get("items"), list) and "run_id" in result:

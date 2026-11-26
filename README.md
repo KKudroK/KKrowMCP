@@ -1,12 +1,9 @@
 # KKudrokMCP
 
-rrudrok의 JSON CLI를 MCP 도구와 대화형 CLI로 연결한 `rr-agent` 구현이다. 2026-11-24에 작성한 소스와 실제 EC2 검증 결과, 사용자가 제공한 설계·출력 캡처를 정리했다.
+rrudrok의 JSON CLI를 MCP 도구와 대화형 CLI로 연결한 `rr-agent` 구현이다. 2026-11-24에 작성한 소스와 실제 EC2 검증 결과를 정리했다.
 
 2026-11-25에는 일반 출력의 한국어 표시와 CodeAct의 필드 기반 근거 검증을 추가했다. 커밋 `47722f3`을 EC2에 배포해 디스크·요약·세션/변조 조회를 실제 `gpt-oss:20b` CPU·MCP·Docker로 확인했다. 이전 실패 기록은 보존한다. 범위와 제한은 [검증 기록](rr-agent/VALIDATION.md)에 있다.
 
-- [설계 폴더와 실제 구현의 대응 관계](docs/STRUCTURE.md)
-- [문제 코드의 위치와 원인](docs/KNOWN_ISSUES.md)
-- [캡처와 출처](docs/SCREENSHOTS.md)
 - [설치·설정·CLI 사용법](rr-agent/README.md)
 - [검증 범위와 실패 결과](rr-agent/VALIDATION.md)
 
@@ -20,9 +17,7 @@ KKudrokMCP/
 │   ├── scripts/
 │   ├── tests/
 │   └── validation/        # 검증 메타데이터
-├── docs/
-│   └── screenshots/      # 설계·현재 출력·실제 EC2 검증 원본 캡처
-└── source-manifest.json  # 복사한 원본 소스의 SHA-256
+└── README.md
 ```
 
 ## 실행
