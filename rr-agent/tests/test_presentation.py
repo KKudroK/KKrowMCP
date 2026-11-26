@@ -46,8 +46,22 @@ class PresentationTests(unittest.TestCase):
     def test_existing_messages_approvals_and_unknown_payloads_are_untouched(self):
         for result in ({"status": "ok", "message": "already handled"},
                        {"status": "approval_required", "approval": {"id": "private"}},
-                       {"status": "ok", "records": []}, {"status": "ok", "other": []}):
+                       {"status": "ok", "other": []}):
             self.assertIsNone(render_result(result))
+
+    def test_audit_and_input_check_are_fixed_text(self):
+        self.assertEqual(render_result({"status": "ok", "records": []}), "감사 기록이 없습니다.")
+        text = render_result({"status": "ok", "truncated": False, "records": [
+            {"at": 1795673000.0, "tool": "get_result", "status": "ok", "run_id": "lab-1",
+             "arguments": '{"path":"/data/private"}', "code": "print(1)"},
+            {"at": None, "tool": "human_approval", "status": "denied", "run_id": None}]})
+        self.assertIn("감사 기록: 최근 2건", text)
+        self.assertIn("결과 조회: 성공 · lab-1", text)
+        self.assertIn("시각 확인 불가 사람 승인: 거절", text)
+        self.assertNotIn("/data/private", text)
+        self.assertNotIn("print(1)", text)
+        text = render_result({"status": "ok", "case_id": "lab-a", "check": {"warnings": []}})
+        self.assertIn("lab-a 덤프의 입력 검사가 오류 없이 끝났습니다", text)
 
     def evidence(self, data, **changes):
         return {"id": "E-0123456789abcdef", "view": "sessions", "data": data, "truncated": False, **changes}

@@ -2,7 +2,7 @@
 import json
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from agent import InvestigationAgent
 from agent.approve import approval_prompt
@@ -141,17 +141,52 @@ class AnswerNodeTests(unittest.TestCase):
         self.assertIn("시간 안에", result["message"])
         self.assertEqual(len(self.model.messages), 1)
 
-    def test_unknown_error_is_explained_by_model_or_shows_reason(self):
+    def test_unknown_error_in_model_routes_is_explained_by_model_or_shows_reason(self):
         service = FakeService()
-        service.errors["list_dumps"] = "rrudrok exited with status 3"
-        agent = self.agent([route(route="server", action="list_dumps"), "rrudrok이 상태 코드 3으로 끝나 목록을 읽지 못했습니다."], service)
-        result = agent.handle("덤프 목록")
+        service.errors["get_result"] = "rrudrok exited with status 3"
+        agent = self.agent([route(view="pods"), "rrudrok이 상태 코드 3으로 끝나 파드 목록을 읽지 못했습니다."], service)
+        agent.handle("/use drive-1")
+        result = agent.handle("파드 목록")
         self.assertEqual(result["answer_node"], "model")
         self.assertIn("상태 코드 3", result["message"])
-        agent = self.agent([route(route="server", action="list_dumps"), "목록 조회에 성공했습니다."], service)
-        result = agent.handle("덤프 목록")
+        agent = self.agent([route(view="pods"), "조회에 성공했습니다."], service)
+        agent.handle("/use drive-1")
+        result = agent.handle("파드 목록")
         self.assertEqual(result["answer_node"], "fixed")
         self.assertIn("rrudrok exited with status 3", result["message"])
+
+    def test_fixed_routes_never_ask_the_model_to_write(self):
+        service = FakeService()
+        service.errors["list_dumps"] = "rrudrok exited with status 3"
+        agent = self.agent([route(route="server", action="list_dumps")], service)
+        result = agent.handle("덤프 목록")
+        self.assertEqual(result["answer_node"], "fixed")
+        self.assertIn("원인: rrudrok exited with status 3", result["message"])
+        self.assertEqual(len(self.model.messages), 1)  # router only
+        for question, decision in (("감사 기록 보여줘", route(route="server", action="get_audit")),
+                                   ("입력 검사만 해줘", route(route="analyze", action="check_case"))):
+            with self.subTest(question=question):
+                agent = self.agent([decision])
+                agent.handle("/use drive-1")
+                agent.handle("/case drive-t1190-manual-20261126")
+                agent.state["run_id"] = "drive-1"
+                result = agent.handle(question)
+                self.assertEqual(result["answer_node"], "fixed")
+                self.assertEqual(len(self.model.messages), 1)
+
+    def test_ioc_extraction_is_model_written_from_items(self):
+        service = FakeService()
+        original = service.call
+        service.call = lambda name, args: ({"status": "ok", "run_id": "drive-1", "items": [
+            {"type": "ip", "value": "203.0.113.7", "evidence_ids": ["E-0123456789abcdef"]}]}
+            if name == "extract_iocs" else original(name, args))
+        agent = self.agent([route(route="ioc", action="extract_iocs"),
+                            "관측된 공개 IP는 203.0.113.7 하나이며 아직 외부로 보내지 않았습니다 [E-0123456789abcdef]"], service)
+        agent.handle("/use drive-1")
+        result = agent.handle("공개 IOC 뭐 있어? 외부 조회 말고")
+        self.assertEqual(result["answer_node"], "model")
+        self.assertIn("203.0.113.7", result["message"])
+
 
     def test_offline_never_uses_model_and_errors_show_reason(self):
         service = FakeService()
@@ -185,6 +220,36 @@ class AnswerNodeTests(unittest.TestCase):
         resumed = agent.resume_approval(True)
         self.assertEqual(resumed["answer_node"], "fixed")
         self.assertIn("drive-1", resumed["message"])
+
+
+class CodeActAnswerTests(unittest.TestCase):
+    VALUES = [{"evidence_id": "E-0123456789abcdef", "path": "/0/session_id", "value": "sess:20:core"},
+              {"evidence_id": "E-0123456789abcdef", "path": "/0/host_pid", "value": "1624"}]
+
+    def run_codeact(self, answer):
+        service = FakeService()
+        model = FakeModel([route(mode="codeact"), answer])
+        agent = InvestigationAgent(service, model_client=model)
+        agent.handle("/use drive-1")
+        agent._sources["E-0123456789abcdef"] = {"id": "E-0123456789abcdef", "data": EVIDENCE["data"]}
+        cell = {"status": "ok", "answer_mode": "verified_facts", "message": "조회한 근거에서 확인한 값:\n- 세션 ID: sess:20:core",
+                "facts": [{"evidence_id": v["evidence_id"], "path": v["path"]} for v in self.VALUES],
+                "evidence_ids": ["E-0123456789abcdef"], "values": self.VALUES,
+                "observations": [{"status": "ok", "output": "1624 sess:20:core"}]}
+        with patch("agent.cells.query_codeact.run", return_value=cell):
+            return agent.handle("세션이랑 프로세스 엮어서 조사해")
+
+    def test_codeact_values_are_phrased_by_the_answer_node(self):
+        text = "호스트 PID 1624 프로세스에서 세션 sess:20:core가 관측됐습니다 [E-0123456789abcdef]"
+        result = self.run_codeact(text)
+        self.assertEqual(result["answer_node"], "model")
+        self.assertTrue(result["message"].startswith(text))
+
+    def test_rejected_codeact_prose_keeps_values_read_by_the_app(self):
+        result = self.run_codeact("PID 4242 세션이 악성으로 확정됐습니다 [E-0123456789abcdef]")
+        self.assertEqual(result["answer_node"], "cell")
+        self.assertIn("세션 ID: sess:20:core", result["message"])
+        self.assertNotIn("4242", result["message"])
 
 
 class ApprovalPromptTests(unittest.TestCase):
