@@ -164,6 +164,46 @@ class OllamaHTTPRetryTests(unittest.TestCase):
             self.client.chat([])
         self.assertEqual(self.client.opener.open.call_count, 1)
 
+    def test_response_sizes_and_timings_are_kept_without_content(self):
+        self.client.opener.open.return_value = self.response(
+            b'{"message":{"content":"private answer"},"prompt_eval_count":812,"prompt_eval_duration":4000000000,'
+            b'"eval_count":40,"total_duration":6000000000,"context":[1,2,3]}')
+        self.client.chat([])
+        self.assertEqual(self.client.last_stats, {"prompt_eval_count": 812, "prompt_eval_duration": 4000000000,
+                                                  "eval_count": 40, "total_duration": 6000000000})
+        self.assertNotIn("private", json.dumps(self.client.last_stats))
+
+
+class RouterEvaluationTests(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_file_location("evaluate_router", root / "scripts" / "evaluate_router.py")
+        self.ev = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.ev)
+        self.corpus = json.loads((root / "tests" / "router_questions.json").read_text(encoding="utf-8"))
+
+    def test_expected_fields_match_as_subsets_and_sets(self):
+        m = self.ev._matches
+        self.assertTrue(m({"route": "query", "mode": "fixed"}, {"route": "query"}))
+        self.assertTrue(m({"mentions": {"case": "manual", "run": "x"}}, {"mentions": {"case": "manual"}}))
+        self.assertFalse(m({"mentions": {"case": "worker-a"}}, {"mentions": {"case": "manual"}}))
+        self.assertTrue(m({"refs": ["#2", "#1"]}, {"refs": ["#1", "#2"]}))
+        self.assertFalse(m({"refs": ["#1"]}, {"refs": ["#2"]}))
+        # A router without the field is scored as wrong, not skipped.
+        self.assertFalse(m({"route": "query"}, {"scope": "off"}))
+        self.assertFalse(m({"target": {"case": "manual"}}, {"mentions": {"case": "manual"}}))
+
+    def test_corpus_ids_groups_and_offline_run(self):
+        ids = [q["id"] for q in self.corpus["questions"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        metrics, rows = self.ev.evaluate(Router(offline=True), self.corpus, threshold=0.6)
+        self.assertEqual(metrics["questions"], len(ids))
+        self.assertEqual(sum(g["questions"] for g in metrics["by_group"].values()), len(ids))
+        self.assertTrue({"F", "N", "V", "X", "G"} <= set(metrics["by_group"]))
+        self.assertEqual(metrics["errors"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

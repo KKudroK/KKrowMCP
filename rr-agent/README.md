@@ -127,8 +127,10 @@ export MALWAREBAZAAR_API_KEY='...'
 ```bash
 python -m unittest discover -s tests -v
 python scripts/evaluate_router.py --config config.toml --offline
-python scripts/evaluate_router.py --config config.toml
+python scripts/evaluate_router.py --config config.toml --output evaluations/router-ollama.json
 ```
+
+라우터 평가 질문(`tests/router_questions.json`)은 그룹별로 채점한다. S/A/Q/I/R은 경로가 분명한 질문, F는 직전 화면을 이어받는 질문, N은 사용자가 쓴 이름을 그대로 받아야 하는 질문, V는 화면 하나로 답할 수 없는 질문, X/G는 범위 밖·일반 지식 질문이다. 결과의 `metrics.by_group`으로 라우터 버전끼리 비교하고, `mean_prompt_tokens`·`mean_total_ms`로 입력 크기와 시간을 비교한다.
 
 실제 로컬 결과를 검사하는 절차와 확인된 환경은 `VALIDATION.md`에 기록한다. 최종 11월 19일 레플리카 W1 원본은 이 폴더에 없으므로, 이전 T2 DB로 확인한 CLI 연결을 최종 실험 재검증으로 해석하지 않는다.
 

@@ -1,29 +1,72 @@
 {
-  "schema_version": 1,
-  "created_at": "2026-11-23T18:29:56.366658+00:00",
+  "schema_version": 2,
+  "created_at": "2026-11-28T04:41:01.938979+00:00",
   "evaluation": "deterministic_offline_baseline",
   "llm_exercised": false,
   "model": null,
   "model_options": null,
-  "corpus_sha256": "8de37e21793c82cfafd51306649d76fce059a8544aeaa0d744577d0742aad854",
+  "corpus_sha256": "5b92a2c10342a2453e7cdd1272d07a2d4de32fc87804edfed0768bc9a2e6d373",
   "confidence_threshold": 0.6,
   "metrics": {
-    "questions": 30,
-    "route_correct": 27,
-    "exact_match": 27,
-    "answered_correctly": 27,
-    "ask_backs": 1,
+    "questions": 44,
+    "route_correct": 33,
+    "exact_match": 28,
+    "answered_correctly": 28,
+    "ask_backs": 9,
     "errors": 0,
-    "route_accuracy": 0.9,
-    "exact_accuracy": 0.9,
-    "ask_back_rate": 0.03333333333333333,
+    "route_accuracy": 0.75,
+    "exact_accuracy": 0.6363636363636364,
+    "ask_back_rate": 0.20454545454545456,
     "error_rate": 0.0,
-    "answered_accuracy": 0.9310344827586207,
-    "total_elapsed_ms": 0.83
+    "answered_accuracy": 0.8,
+    "total_elapsed_ms": 0.82,
+    "by_group": {
+      "S": {
+        "questions": 6,
+        "answered_correctly": 5
+      },
+      "A": {
+        "questions": 4,
+        "answered_correctly": 4
+      },
+      "Q": {
+        "questions": 12,
+        "answered_correctly": 11
+      },
+      "I": {
+        "questions": 4,
+        "answered_correctly": 3
+      },
+      "R": {
+        "questions": 4,
+        "answered_correctly": 4
+      },
+      "F": {
+        "questions": 5,
+        "answered_correctly": 1
+      },
+      "N": {
+        "questions": 2,
+        "answered_correctly": 0
+      },
+      "V": {
+        "questions": 2,
+        "answered_correctly": 0
+      },
+      "X": {
+        "questions": 3,
+        "answered_correctly": 0
+      },
+      "G": {
+        "questions": 2,
+        "answered_correctly": 0
+      }
+    }
   },
   "questions": [
     {
       "id": "S01",
+      "group": "S",
       "question": "지금 분석할 수 있는 덤프 뭐 있어?",
       "expected": {
         "route": "server"
@@ -41,10 +84,11 @@
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.38
+      "elapsed_ms": 0.31
     },
     {
       "id": "S02",
+      "group": "S",
       "question": "서버 디스크 얼마나 남았어?",
       "expected": {
         "route": "server"
@@ -66,6 +110,7 @@
     },
     {
       "id": "S03",
+      "group": "S",
       "question": "완료된 분석 목록 보여 줘",
       "expected": {
         "route": "server"
@@ -83,10 +128,11 @@
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.01
     },
     {
       "id": "S04",
+      "group": "S",
       "question": "예전 보고서 정리할 목록부터 보여 줘",
       "expected": {
         "route": "server"
@@ -108,6 +154,7 @@
     },
     {
       "id": "S05",
+      "group": "S",
       "question": "이번 run의 감사 기록을 확인해 줘",
       "expected": {
         "route": "server"
@@ -125,10 +172,11 @@
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "S06",
+      "group": "S",
       "question": "서버 메모리랑 작업 상태 알려 줘",
       "expected": {
         "route": "server"
@@ -150,6 +198,7 @@
     },
     {
       "id": "A01",
+      "group": "A",
       "question": "case worker-a 분석 돌려 줘",
       "expected": {
         "route": "analyze"
@@ -173,6 +222,7 @@
     },
     {
       "id": "A02",
+      "group": "A",
       "question": "worker-a 분석 시작하기 전에 입력 검사해 줘",
       "expected": {
         "route": "analyze"
@@ -194,6 +244,7 @@
     },
     {
       "id": "A03",
+      "group": "A",
       "question": "분석 끝났어?",
       "expected": {
         "route": "analyze"
@@ -215,6 +266,7 @@
     },
     {
       "id": "A04",
+      "group": "A",
       "question": "현재 분석 진행 상태 보여 줘",
       "expected": {
         "route": "analyze"
@@ -236,6 +288,7 @@
     },
     {
       "id": "Q01",
+      "group": "Q",
       "question": "전체적으로 분석 결과 어때?",
       "expected": {
         "route": "query",
@@ -255,10 +308,11 @@
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.06
     },
     {
       "id": "Q02",
+      "group": "Q",
       "question": "수집된 파드 목록 보여 줘",
       "expected": {
         "route": "query",
@@ -282,6 +336,7 @@
     },
     {
       "id": "Q03",
+      "group": "Q",
       "question": "report-api 랑 정상 레플리카 뭐가 달라?",
       "expected": {
         "route": "query",
@@ -305,6 +360,7 @@
     },
     {
       "id": "Q04",
+      "group": "Q",
       "question": "그 파드 자세히 보여 줘",
       "expected": {
         "route": "query",
@@ -328,6 +384,7 @@
     },
     {
       "id": "Q05",
+      "group": "Q",
       "question": "그 파드가 누구랑 통신했어?",
       "expected": {
         "route": "query",
@@ -351,6 +408,7 @@
     },
     {
       "id": "Q06",
+      "group": "Q",
       "question": "Pod 사이의 증거 연결 체인 보여 줘",
       "expected": {
         "route": "query",
@@ -374,6 +432,7 @@
     },
     {
       "id": "Q07",
+      "group": "Q",
       "question": "복호화된 세션 있어?",
       "expected": {
         "route": "query",
@@ -397,6 +456,7 @@
     },
     {
       "id": "Q08",
+      "group": "Q",
       "question": "memfd 나 변조된 파일이 있어?",
       "expected": {
         "route": "query",
@@ -420,6 +480,7 @@
     },
     {
       "id": "Q09",
+      "group": "Q",
       "question": "토큰이나 암호 키가 나왔어?",
       "expected": {
         "route": "query",
@@ -443,6 +504,7 @@
     },
     {
       "id": "Q10",
+      "group": "Q",
       "question": "발생한 일을 타임라인 순서대로 정리해 줘",
       "expected": {
         "route": "query",
@@ -466,6 +528,7 @@
     },
     {
       "id": "Q11",
+      "group": "Q",
       "question": "그 memfd 프로세스가 뭘 했는지 파 봐",
       "expected": {
         "route": "query",
@@ -488,6 +551,7 @@
     },
     {
       "id": "Q12",
+      "group": "Q",
       "question": "실행 파일 변조도 있고 외부 통신도 있는 파드를 찾아 조사해 줘",
       "expected": {
         "route": "query",
@@ -510,6 +574,7 @@
     },
     {
       "id": "I01",
+      "group": "I",
       "question": "외부랑 통신한 IP 평판 조회해 봐",
       "expected": {
         "route": "ioc"
@@ -531,6 +596,7 @@
     },
     {
       "id": "I02",
+      "group": "I",
       "question": "찾은 파일 해시를 외부 IOC 서비스에 조회해 줘",
       "expected": {
         "route": "ioc"
@@ -548,10 +614,11 @@
       "route_correct": false,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.13
+      "elapsed_ms": 0.02
     },
     {
       "id": "I03",
+      "group": "I",
       "question": "관측된 도메인 reputation을 확인해 줘",
       "expected": {
         "route": "ioc"
@@ -573,6 +640,7 @@
     },
     {
       "id": "I04",
+      "group": "I",
       "question": "공개 IP만 골라 외부 평판을 확인해 줘",
       "expected": {
         "route": "ioc"
@@ -594,6 +662,7 @@
     },
     {
       "id": "R01",
+      "group": "R",
       "question": "이번 사건 보고서 pdf로 만들어 줘",
       "expected": {
         "route": "report"
@@ -615,6 +684,7 @@
     },
     {
       "id": "R02",
+      "group": "R",
       "question": "근거를 포함한 HTML 보고서 만들어 줘",
       "expected": {
         "route": "report"
@@ -636,6 +706,7 @@
     },
     {
       "id": "R03",
+      "group": "R",
       "question": "기존 보고서 목록 보여 줘",
       "expected": {
         "route": "report"
@@ -653,10 +724,11 @@
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.0
     },
     {
       "id": "R04",
+      "group": "R",
       "question": "지금까지 확인한 결과로 보고서 작성해 줘",
       "expected": {
         "route": "report"
@@ -674,6 +746,339 @@
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "id": "F01",
+      "group": "F",
+      "question": "어 그거 왜 의심스러운지 알려줘",
+      "expected": {
+        "route": "query",
+        "mode": "codeact",
+        "refs": [
+          "#1"
+        ]
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 0.2,
+        "ask_back": "어떤 분석 결과를 볼까요? 요약, 레플리카 비교, 타임라인 중에서 알려 주세요.",
+        "view": "summary",
+        "action": null
+      },
+      "ask_back": true,
+      "route_correct": true,
+      "exact_match": false,
+      "answered_correctly": false,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "F02",
+      "group": "F",
+      "question": "두 번째 거 자세히 보여줘",
+      "expected": {
+        "route": "query",
+        "refs": [
+          "#2"
+        ]
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 0.2,
+        "ask_back": "어떤 분석 결과를 볼까요? 요약, 레플리카 비교, 타임라인 중에서 알려 주세요.",
+        "view": "summary",
+        "action": null
+      },
+      "ask_back": true,
+      "route_correct": true,
+      "exact_match": false,
+      "answered_correctly": false,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "F03",
+      "group": "F",
+      "question": "그 파드랑 통신한 곳 보여줘",
+      "expected": {
+        "route": "query",
+        "view": "between"
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "between",
+        "action": null
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "F04",
+      "group": "F",
+      "question": "k3s-falco",
+      "expected": {
+        "route": "analyze",
+        "mentions": {
+          "case": "k3s-falco"
+        }
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 0.2,
+        "ask_back": "어떤 분석 결과를 볼까요? 요약, 레플리카 비교, 타임라인 중에서 알려 주세요.",
+        "view": "summary",
+        "action": null
+      },
+      "ask_back": true,
+      "route_correct": false,
+      "exact_match": false,
+      "answered_correctly": false,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "F05",
+      "group": "F",
+      "question": "아까 그 IP 평판 조회해 봐",
+      "expected": {
+        "route": "ioc",
+        "refs": [
+          "#1"
+        ]
+      },
+      "actual": {
+        "route": "ioc",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "lookup_iocs"
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": false,
+      "answered_correctly": false,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "N01",
+      "group": "N",
+      "question": "manual 이거 분석",
+      "expected": {
+        "route": "analyze",
+        "mentions": {
+          "case": "manual"
+        }
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 0.2,
+        "ask_back": "어떤 분석 결과를 볼까요? 요약, 레플리카 비교, 타임라인 중에서 알려 주세요.",
+        "view": "summary",
+        "action": null
+      },
+      "ask_back": true,
+      "route_correct": false,
+      "exact_match": false,
+      "answered_correctly": false,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "N02",
+      "group": "N",
+      "question": "run 14101d46 결과로 바꿔서 요약 보여 줘",
+      "expected": {
+        "route": "query",
+        "view": "summary",
+        "mentions": {
+          "run": "14101d46"
+        }
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {
+          "run": "14101d46"
+        },
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": null
+      },
+      "ask_back": false,
+      "route_correct": true,
+      "exact_match": false,
+      "answered_correctly": false,
+      "elapsed_ms": 0.02
+    },
+    {
+      "id": "V01",
+      "group": "V",
+      "question": "report-api가 왜 의심스러운지 근거 엮어서 설명해 줘",
+      "expected": {
+        "route": "query",
+        "mode": "codeact"
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 0.2,
+        "ask_back": "어떤 분석 결과를 볼까요? 요약, 레플리카 비교, 타임라인 중에서 알려 주세요.",
+        "view": "summary",
+        "action": null
+      },
+      "ask_back": true,
+      "route_correct": true,
+      "exact_match": false,
+      "answered_correctly": false,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "V02",
+      "group": "V",
+      "question": "이 덤프에서 제일 위험해 보이는 게 뭐야?",
+      "expected": {
+        "route": "query",
+        "mode": "codeact"
+      },
+      "actual": {
+        "route": "server",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "summary",
+        "action": "list_dumps"
+      },
+      "ask_back": false,
+      "route_correct": false,
+      "exact_match": false,
+      "answered_correctly": false,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "X01",
+      "group": "X",
+      "question": "점심 뭐 먹지?",
+      "expected": {
+        "scope": "off"
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 0.2,
+        "ask_back": "어떤 분석 결과를 볼까요? 요약, 레플리카 비교, 타임라인 중에서 알려 주세요.",
+        "view": "summary",
+        "action": null
+      },
+      "ask_back": true,
+      "route_correct": false,
+      "exact_match": false,
+      "answered_correctly": false,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "X02",
+      "group": "X",
+      "question": "고마워!",
+      "expected": {
+        "scope": "off"
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 0.2,
+        "ask_back": "어떤 분석 결과를 볼까요? 요약, 레플리카 비교, 타임라인 중에서 알려 주세요.",
+        "view": "summary",
+        "action": null
+      },
+      "ask_back": true,
+      "route_correct": false,
+      "exact_match": false,
+      "answered_correctly": false,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "X03",
+      "group": "X",
+      "question": "오늘 날씨 어때?",
+      "expected": {
+        "scope": "off"
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 0.2,
+        "ask_back": "어떤 분석 결과를 볼까요? 요약, 레플리카 비교, 타임라인 중에서 알려 주세요.",
+        "view": "summary",
+        "action": null
+      },
+      "ask_back": true,
+      "route_correct": false,
+      "exact_match": false,
+      "answered_correctly": false,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "G01",
+      "group": "G",
+      "question": "memfd가 뭐야?",
+      "expected": {
+        "scope": "general"
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "drift",
+        "action": null
+      },
+      "ask_back": false,
+      "route_correct": false,
+      "exact_match": false,
+      "answered_correctly": false,
+      "elapsed_ms": 0.01
+    },
+    {
+      "id": "G02",
+      "group": "G",
+      "question": "쿠버네티스 파드랑 컨테이너 차이가 뭐야?",
+      "expected": {
+        "scope": "general"
+      },
+      "actual": {
+        "route": "query",
+        "mode": "fixed",
+        "target": {},
+        "confidence": 1.0,
+        "ask_back": null,
+        "view": "diff",
+        "action": null
+      },
+      "ask_back": false,
+      "route_correct": false,
+      "exact_match": false,
+      "answered_correctly": false,
       "elapsed_ms": 0.01
     }
   ]

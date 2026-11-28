@@ -1,7 +1,10 @@
-"""Repeatable 30-question router-only evaluation, never an investigation run.
+"""Repeatable router-only evaluation, never an investigation run.
 
 Default invokes the configured loopback Ollama model. ``--offline`` measures
 only the deterministic smoke router and is labeled accordingly in the output.
+Fields a router version does not produce (for example ``scope`` before the
+memo router) count as wrong, so older and newer routers can be compared on
+the same corpus. Per-group scores and Ollama prompt sizes/timings are kept.
 """
 from __future__ import annotations
 
@@ -22,26 +25,56 @@ from agent.state import initial_state
 from mcp_server.config import Config
 
 
+def _matches(actual, expected):
+    """Expected keys only. Dicts are subsets, lists compare as sets."""
+    for key, value in expected.items():
+        got = actual.get(key)
+        if isinstance(value, dict):
+            if not isinstance(got, dict) or any(got.get(k) != v for k, v in value.items()):
+                return False
+        elif isinstance(value, list):
+            if not isinstance(got, list) or sorted(map(str, got)) != sorted(map(str, value)):
+                return False
+        elif got != value:
+            return False
+    return True
+
+
+def _group(entry_id):
+    return "".join(ch for ch in entry_id if ch.isalpha()) or "?"
+
+
+_STATS = ("prompt_eval_count", "prompt_eval_duration", "eval_count", "eval_duration", "total_duration")
+
+
 def evaluate(router, corpus, *, threshold):
     rows = []
     for entry in corpus["questions"]:
         state = initial_state()
         state.update(corpus.get("default_context", {}))
         state.update(entry.get("context", {}))
+        expected = entry["expected"]
         started = time.perf_counter()
-        row = {"id": entry["id"], "question": entry["question"], "expected": entry["expected"]}
+        row = {"id": entry["id"], "group": _group(entry["id"]), "question": entry["question"], "expected": expected}
+        if getattr(router, "model", None) is not None and hasattr(router.model, "last_stats"):
+            router.model.last_stats = None
         try:
             decision = router.route(entry["question"], state)
             actual = asdict(decision)
             asked_back = decision.confidence < threshold or bool(decision.ask_back)
-            matched = all(actual.get(key) == value for key, value in entry["expected"].items())
+            matched = _matches(actual, expected)
+            # Route when labeled; scope-only questions (X/G) are judged by scope.
+            key = "route" if "route" in expected else "scope"
             row.update(actual=actual, ask_back=asked_back,
-                       route_correct=actual["route"] == entry["expected"]["route"],
+                       route_correct=actual.get(key) == expected.get(key),
                        exact_match=matched, answered_correctly=matched and not asked_back)
         except (ModelError, ValueError, KeyError, TypeError) as exc:
             row.update(error=f"{type(exc).__name__}: {exc}", route_correct=False,
                        exact_match=False, answered_correctly=False, ask_back=False)
         row["elapsed_ms"] = round((time.perf_counter() - started) * 1000, 2)
+        stats = getattr(getattr(router, "model", None), "last_stats", None)
+        if isinstance(stats, dict):
+            row["ollama"] = {k: stats.get(k) for k in _STATS}
         rows.append(row)
     count = len(rows)
     answered = [row for row in rows if not row["ask_back"] and "error" not in row]
@@ -57,6 +90,17 @@ def evaluate(router, corpus, *, threshold):
                    error_rate=metrics["errors"] / count if count else 0,
                    answered_accuracy=sum(row["exact_match"] for row in answered) / len(answered) if answered else None,
                    total_elapsed_ms=round(sum(row["elapsed_ms"] for row in rows), 2))
+    groups = {}
+    for row in rows:
+        g = groups.setdefault(row["group"], {"questions": 0, "answered_correctly": 0})
+        g["questions"] += 1
+        g["answered_correctly"] += row["answered_correctly"]
+    metrics["by_group"] = groups
+    timed = [row["ollama"] for row in rows if isinstance(row.get("ollama"), dict) and row["ollama"].get("prompt_eval_count")]
+    if timed:
+        metrics["mean_prompt_tokens"] = round(sum(t["prompt_eval_count"] for t in timed) / len(timed), 1)
+        metrics["mean_prompt_eval_ms"] = round(sum(t.get("prompt_eval_duration") or 0 for t in timed) / len(timed) / 1e6, 1)
+        metrics["mean_total_ms"] = round(sum(t.get("total_duration") or 0 for t in timed) / len(timed) / 1e6, 1)
     return metrics, rows
 
 
@@ -76,7 +120,7 @@ def main(argv=None):
         parser.error("Question IDs must be unique")
     router = Router(None if args.offline else OllamaClient(cfg.model), offline=args.offline)
     metrics, rows = evaluate(router, corpus, threshold=cfg.model.confidence_threshold)
-    result = {"schema_version": 1, "created_at": datetime.now(timezone.utc).isoformat(),
+    result = {"schema_version": 2, "created_at": datetime.now(timezone.utc).isoformat(),
               "evaluation": "deterministic_offline_baseline" if args.offline else "ollama_router",
               "llm_exercised": not args.offline and any("error" not in row for row in rows),
               "model": None if args.offline else cfg.model.name,
