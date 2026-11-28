@@ -26,8 +26,9 @@ _CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _POD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)?$")
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _KINDS = {"drift": "변조 흔적", "sessions": "세션", "pods": "파드", "pod": "파드", "between": "통신",
-          "chains": "연결 근거", "secrets": "비밀정보", "timeline": "타임라인", "summary": "요약", "diff": "비교"}
-_ID_KEYS = ("drift_id", "session_id", "chain_id", "process_key", "secret_id", "event_id")
+          "chains": "연결 근거", "secrets": "비밀정보", "timeline": "타임라인", "summary": "요약", "diff": "비교",
+          "nodes": "노드", "requests": "요청", "control-sockets": "제어 소켓", "share-host": "호스트 공유"}
+_ID_KEYS = ("drift_id", "session_id", "chain_id", "secret_id", "process_key", "node_name", "event_id")
 _EXTRA_KEYS = ("comm", "host_pid", "drift_kind", "protocol", "confidence", "wire")
 _MODES = {"fixed": "고정", "codeact": "CodeAct"}
 _STATUS = {"ok": "성공", "error": "오류", "clarification": "되물음", "approval_required": "승인 대기",

@@ -2,6 +2,7 @@
 import json
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from agent import InvestigationAgent
 from agent import memo
@@ -206,11 +207,50 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual([n for n, _ in self.service.calls].count("list_dumps"), 2)
         self.assertEqual(self.tools(), [])
 
-    def test_view_none_query_goes_to_codeact(self):
-        agent = self.agent(decision(view="none"))
-        agent.offline = True
+    def plan(self, **value):
+        base = {"why": "", "plan": "view", "view": "drift", "kind": None, "query": None, "section": None}
+        base.update(value)
+        return json.dumps(base, ensure_ascii=False)
+
+    def test_query_cell_picks_the_screen_and_its_selectors(self):
+        agent = self.agent(decision(view="none"), self.plan(view="drift", kind="memfd_fileless"))
         agent.handle("/use w1-final")
-        self.assertEqual(agent.handle("제일 위험한 게 뭐야?")["status"], "unavailable")  # the offline CodeAct reply
+        agent.handle("memfd 흔적 있어?")
+        self.assertEqual(self.service.calls[-1], ("get_result", {"run_id": "w1-final", "view": "drift", "limit": 30,
+                                                                 "offset": 0, "kind": "memfd_fileless"}))
+        picker = [m for m in self.model.messages if m[0]["content"].startswith("[화면 설명서]")]
+        self.assertEqual(len(picker), 1)
+        self.assertIn("질문: memfd 흔적 있어?", picker[0][1]["content"])
+        self.assertEqual(agent.state["memo"]["last"]["view"], "drift")
+
+    def test_selectors_a_screen_does_not_accept_are_dropped(self):
+        agent = self.agent(decision(view="none"), self.plan(view="pods", kind="memfd_fileless", query="x", section="tree"))
+        agent.handle("/use w1-final")
+        agent.handle("파드들 보여 줘")
+        self.assertEqual(self.service.calls[-1], ("get_result", {"run_id": "w1-final", "view": "pods", "limit": 30, "offset": 0}))
+
+    def test_several_screens_go_to_codeact_and_a_broken_plan_too(self):
+        for plan in (self.plan(plan="codeact", view="none"), '{"plan":"view","view":"memory"}'):
+            with self.subTest(plan=plan):
+                agent = self.agent(decision(view="none"), plan)
+                agent.handle("/use w1-final")
+                with patch("agent.cells.query_codeact.run", return_value={"status": "ok", "message": "조사함"}) as codeact:
+                    agent.handle("제일 위험한 게 뭐야?")
+                self.assertEqual(codeact.call_count, 1)
+                self.assertEqual(agent.query_plan["plan"], "codeact")
+                self.assertEqual(agent.state["memo"]["last"]["mode"], "codeact")
+
+    def test_pointed_items_reach_the_picker(self):
+        agent = self.agent(decision(view="drift"), decision(view="none", refs=["#2"], understood="#2 python3 상세"),
+                           self.plan(view="pod", section="tree"))
+        agent.handle("/use w1-final")
+        agent.handle("변조 흔적 보여 줘")
+        agent.handle("두 번째 거 프로세스 계보")
+        picker = [m for m in self.model.messages if m[0]["content"].startswith("[화면 설명서]")][-1][1]["content"]
+        self.assertIn("가리킨 항목 #2: 변조 흔적 drift:51", picker)
+        self.assertIn("선택된 파드: lab/billing", picker)
+        self.assertEqual(self.service.calls[-1][1]["view"], "pod")
+        self.assertEqual(self.service.calls[-1][1]["section"], "tree")
 
     def test_pointed_ioc_limits_the_external_lookup(self):
         agent = self.agent(decision(route="ioc", view="none", action="extract_iocs"),

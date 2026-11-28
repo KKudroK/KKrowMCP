@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "created_at": "2026-11-28T04:57:22.847132+00:00",
+  "created_at": "2026-11-28T06:49:48.333421+00:00",
   "evaluation": "deterministic_offline_baseline",
   "llm_exercised": false,
   "model": null,
@@ -19,7 +19,7 @@
     "ask_back_rate": 0.20454545454545456,
     "error_rate": 0.0,
     "answered_accuracy": 0.8285714285714286,
-    "total_elapsed_ms": 1.14,
+    "total_elapsed_ms": 1.51,
     "by_group": {
       "S": {
         "questions": 6,
@@ -88,7 +88,7 @@
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.37
+      "elapsed_ms": 0.48
     },
     {
       "id": "S02",
@@ -114,7 +114,7 @@
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.03
+      "elapsed_ms": 0.04
     },
     {
       "id": "S03",
@@ -140,7 +140,7 @@
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.03
     },
     {
       "id": "S04",
@@ -166,7 +166,7 @@
       "route_correct": false,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "S05",
@@ -192,7 +192,7 @@
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.03
     },
     {
       "id": "S06",
@@ -218,7 +218,7 @@
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "A01",
@@ -272,7 +272,7 @@
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "A03",
@@ -352,7 +352,7 @@
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.03
     },
     {
       "id": "Q02",
@@ -380,7 +380,7 @@
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.06
     },
     {
       "id": "Q03",
@@ -548,7 +548,7 @@
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.03
     },
     {
       "id": "Q09",
@@ -604,7 +604,7 @@
       "route_correct": false,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "Q11",
@@ -631,7 +631,7 @@
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "Q12",
@@ -710,7 +710,7 @@
       "route_correct": false,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.03
     },
     {
       "id": "I03",
@@ -896,7 +896,7 @@
       "route_correct": true,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.03
     },
     {
       "id": "F02",
@@ -925,7 +925,7 @@
       "route_correct": true,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.03
     },
     {
       "id": "F03",
@@ -981,7 +981,7 @@
       "route_correct": false,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.03
     },
     {
       "id": "F05",
@@ -1010,7 +1010,7 @@
       "route_correct": true,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "N01",
@@ -1039,7 +1039,7 @@
       "route_correct": false,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.03
     },
     {
       "id": "N02",
@@ -1071,7 +1071,7 @@
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.03
+      "elapsed_ms": 0.04
     },
     {
       "id": "V01",
@@ -1098,7 +1098,7 @@
       "route_correct": true,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.03
     },
     {
       "id": "V02",
@@ -1125,7 +1125,7 @@
       "route_correct": false,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "X01",
@@ -1151,7 +1151,7 @@
       "route_correct": false,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.03
     },
     {
       "id": "X02",
@@ -1177,7 +1177,7 @@
       "route_correct": false,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.03
     },
     {
       "id": "X03",
@@ -1203,7 +1203,7 @@
       "route_correct": false,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.03
     },
     {
       "id": "G01",

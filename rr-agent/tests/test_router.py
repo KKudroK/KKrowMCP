@@ -87,22 +87,51 @@ class RouterRegressionTests(unittest.TestCase):
             self.skipTest("jsonschema is supplied by the MCP SDK")
         schema = RouteDecision.schema()
         validator = Draft202012Validator(schema)
-        good = {"understood": "요약", "scope": "project", "route": "query", "mode": "fixed", "view": "summary",
-                "action": None, "refs": [], "mentions": {}, "filters": {}, "confidence": 0.9, "ask_back": None}
+        good = {"understood": "결과 조회", "scope": "project", "route": "query", "action": None,
+                "refs": [], "mentions": {}, "ask_back": None}
         self.assertTrue(validator.is_valid(good))
+        # The router no longer chooses screens, modes, filters or a confidence.
         for changes in ({"mentions": {"pod": ""}}, {"route": "server", "action": "get_status"},
-                        {"route": "server", "mode": "codeact", "action": "server_status"},
                         {"action": "lookup_iocs"}, {"approval": True}, {"refs": ["#9"]},
-                        {"route": "server", "view": "summary", "action": "server_status"},
+                        {"view": "summary"}, {"mode": "codeact"}, {"filters": {}}, {"confidence": 0.9},
                         {"scope": "off"}, {"route": "none"}, {"target": {}}):
             with self.subTest(changes=changes):
                 self.assertFalse(validator.is_valid({**good, **changes}))
-        self.assertTrue(validator.is_valid({**good, "route": "server", "view": "none", "action": "server_status"}))
-        self.assertTrue(validator.is_valid({**good, "scope": "off", "route": "none", "view": "none"}))
+        self.assertTrue(validator.is_valid({**good, "route": "server", "action": "server_status"}))
+        self.assertTrue(validator.is_valid({**good, "scope": "off", "route": "none"}))
         # The interpretation is generated before every choice in every branch.
         self.assertEqual(list(schema["properties"])[:3], ["understood", "scope", "route"])
         for branch in schema["oneOf"]:
             self.assertEqual(list(branch["properties"]), list(schema["properties"]))
+
+    def test_refs_schema_offers_only_numbers_the_memo_shows(self):
+        try:
+            from jsonschema import Draft202012Validator
+        except ImportError:
+            self.skipTest("jsonschema is supplied by the MCP SDK")
+        good = {"understood": "x", "scope": "project", "route": "query", "action": None,
+                "refs": [], "mentions": {}, "ask_back": None}
+        none_shown = Draft202012Validator(RouteDecision.schema(refs=[]))
+        self.assertTrue(none_shown.is_valid(good))
+        self.assertFalse(none_shown.is_valid({**good, "refs": ["#1"]}))
+        two_shown = Draft202012Validator(RouteDecision.schema(refs=["#1", "#2"]))
+        self.assertTrue(two_shown.is_valid({**good, "refs": ["#2"]}))
+        self.assertFalse(two_shown.is_valid({**good, "refs": ["#3"]}))
+
+        class Model:
+            def chat(inner, messages, schema):
+                inner.schema = schema
+                return '{"route":"query"}'
+        model = Model()
+        Router(model).route("두 번째 거", initial_state())
+        self.assertEqual(model.schema["properties"]["refs"], {"type": "array", "maxItems": 0})
+
+    def test_router_prompt_carries_the_route_manual(self):
+        from agent.manual import ROUTE_MANUAL
+        from agent.router import _SYSTEM
+        self.assertIn(ROUTE_MANUAL, _SYSTEM)
+        for tool in ("list_dumps", "list_runs", "start_analysis", "lookup_iocs", "build_report"):
+            self.assertIn(tool, ROUTE_MANUAL)
 
     def test_prompt_contains_varied_valid_examples_without_changing_raw_answer(self):
         class Model:
@@ -239,6 +268,23 @@ class RouterEvaluationTests(unittest.TestCase):
         # A router without the field is scored as wrong, not skipped.
         self.assertFalse(m({"route": "query"}, {"scope": "off"}))
         self.assertFalse(m({"target": {"case": "manual"}}, {"mentions": {"case": "manual"}}))
+
+    def test_result_questions_are_scored_after_the_screen_picker(self):
+        class Model:
+            last_stats = None
+
+            def chat(inner, messages, schema=None):
+                inner.last_stats = {"prompt_eval_count": 10, "total_duration": 2_000_000}
+                if "plan" in schema["properties"]:
+                    return '{"why":"변조","plan":"view","view":"drift","kind":null,"query":null,"section":null}'
+                return '{"understood":"변조 조회","scope":"project","route":"query","action":null,"refs":[],"mentions":{},"ask_back":null}'
+        corpus = {"questions": [{"id": "Q1", "question": "변조 있어?",
+                                 "expected": {"route": "query", "mode": "fixed", "view": "drift"}}]}
+        metrics, rows = self.ev.evaluate(Router(Model()), corpus, threshold=0.6)
+        self.assertEqual(metrics["answered_correctly"], 1)
+        self.assertEqual(rows[0]["plan"]["view"], "drift")
+        self.assertEqual(metrics["picker_calls"], 1)
+        self.assertEqual(rows[0]["ollama"]["prompt_eval_count"], 10)
 
     def test_corpus_ids_groups_and_offline_run(self):
         ids = [q["id"] for q in self.corpus["questions"]]
