@@ -196,7 +196,7 @@ class InvestigationAgent:
 
     def _execute_cell(self, decision):
         from .cells import analyze, ioc, query, report, server
-        # The query cell asks the model what the question needs (보기/분석)
+        # The query cell asks the model what the question needs (show/investigate)
         # and which screens, continuing the router conversation.
         handler = {"server": server, "analyze": analyze, "ioc": ioc, "report": report,
                    "query": query}[decision.route]
@@ -326,10 +326,13 @@ class InvestigationAgent:
         return dict(result, message=message)
 
     def warm_up(self):
-        """Load the model into memory before the first question (CLI start)."""
+        """Load the model and read the fixed prompt prefix before the first question (CLI start)."""
         if self.offline or self.model is None or not hasattr(self.model, "warm"):
             return False
-        return self.model.warm()
+        try:
+            return self.model.warm(prefix=Router.prefix())
+        except TypeError:  # a client without prefix support
+            return self.model.warm()
 
     def poll_notifications(self):
         """Poll jobs started by this session and emit terminal changes once."""

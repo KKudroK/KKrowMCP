@@ -208,14 +208,14 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(self.tools(), [])
 
     @staticmethod
-    def plan(need="보기", *screens):
+    def plan(need="show", *screens):
         return json.dumps({"need": need, "screens": list(screens) or [{"view": "drift"}]}, ensure_ascii=False)
 
     def tool_choices(self):
         return [m for m in self.model.messages if m[-1]["content"].startswith("[도구 고르기]")]
 
     def test_query_cell_picks_the_screen_and_its_selectors(self):
-        agent = self.agent(decision(view="none"), self.plan("보기", {"view": "drift", "kind": "memfd_fileless"}))
+        agent = self.agent(decision(view="none"), self.plan("show", {"view": "drift", "kind": "memfd_fileless"}))
         agent.handle("/use w1-final")
         agent.handle("memfd 흔적 있어?")
         self.assertEqual(self.service.calls[-1], ("get_result", {"run_id": "w1-final", "view": "drift", "limit": 30,
@@ -223,7 +223,7 @@ class ResolveTests(unittest.TestCase):
         choices = self.tool_choices()
         self.assertEqual(len(choices), 1)
         self.assertEqual(agent.state["memo"]["last"]["view"], "drift")
-        self.assertEqual(agent.query_plan["need"], "보기")
+        self.assertEqual(agent.query_plan["need"], "show")
 
     def test_tool_choice_continues_the_router_conversation(self):
         routed = decision(view="none")
@@ -238,13 +238,13 @@ class ResolveTests(unittest.TestCase):
 
     def test_selectors_a_screen_does_not_accept_are_dropped(self):
         agent = self.agent(decision(view="none"),
-                           self.plan("보기", {"view": "pods", "kind": "memfd_fileless", "query": "x", "section": "tree"}))
+                           self.plan("show", {"view": "pods", "kind": "memfd_fileless", "query": "x", "section": "tree"}))
         agent.handle("/use w1-final")
         agent.handle("파드들 보여 줘")
         self.assertEqual(self.service.calls[-1], ("get_result", {"run_id": "w1-final", "view": "pods", "limit": 30, "offset": 0}))
 
     def test_show_with_two_screens_reads_both_without_codeact(self):
-        agent = self.agent(decision(view="none"), self.plan("보기", {"view": "drift"}, {"view": "pods"}))
+        agent = self.agent(decision(view="none"), self.plan("show", {"view": "drift"}, {"view": "pods"}))
         agent.handle("/use w1-final")
         with patch("agent.cells.query_codeact.run") as codeact:
             result = agent.handle("변조 흔적이랑 파드 목록 같이 보여 줘")
@@ -259,7 +259,7 @@ class ResolveTests(unittest.TestCase):
         self.assertIn("[직전 처리] query · 고정 · 변조 흔적+파드", memo.build(agent.state))
 
     def test_analysis_goes_to_codeact_and_a_broken_plan_too(self):
-        for plan in (self.plan("분석", {"view": "drift"}, {"view": "timeline"}), '{"need":"보기","screens":[{"view":"memory"}]}'):
+        for plan in (self.plan("investigate", {"view": "drift"}, {"view": "timeline"}), '{"need":"show","screens":[{"view":"memory"}]}'):
             with self.subTest(plan=plan):
                 agent = self.agent(decision(view="none"), plan)
                 agent.handle("/use w1-final")
@@ -273,14 +273,14 @@ class ResolveTests(unittest.TestCase):
         from agent.cells.query_codeact import _task
         agent = self.agent()
         agent.state["question"] = "그 memfd 프로세스가 뭘 했는지 파 봐"
-        agent.query_plan = json.loads(self.plan("분석", {"view": "drift", "kind": "memfd_fileless"},
+        agent.query_plan = json.loads(self.plan("investigate", {"view": "drift", "kind": "memfd_fileless"},
                                                 {"view": "pod", "section": "tree"}))
         self.assertIn("먼저 볼 화면: drift(kind=memfd_fileless), pod(section=tree)", _task(agent))
         agent.query_plan = None
         self.assertNotIn("먼저 볼 화면", _task(agent))
 
     def test_pod_screen_without_a_pod_asks_with_the_real_pods(self):
-        agent = self.agent(decision(view="none"), self.plan("보기", {"view": "pod", "section": "tree"}))
+        agent = self.agent(decision(view="none"), self.plan("show", {"view": "pod", "section": "tree"}))
         agent.handle("/use w1-final")
         result = agent.handle("프로세스 계보 보여 줘")
         self.assertEqual(result["status"], "clarification")
@@ -289,7 +289,7 @@ class ResolveTests(unittest.TestCase):
 
     def test_pointed_items_reach_the_tool_choice(self):
         agent = self.agent(decision(view="drift"), decision(view="none", refs=["#2"], understood="#2 python3 상세"),
-                           self.plan("보기", {"view": "pod", "section": "tree"}))
+                           self.plan("show", {"view": "pod", "section": "tree"}))
         agent.handle("/use w1-final")
         agent.handle("변조 흔적 보여 줘")
         agent.handle("두 번째 거 프로세스 계보")

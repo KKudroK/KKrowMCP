@@ -101,9 +101,10 @@ class OllamaClient:
         if type(self.keep_alive) is not int and not (isinstance(self.keep_alive, str) and re.fullmatch(r"-?\d+[smh]?", self.keep_alive)):
             raise ValueError("Ollama keep_alive must be an integer (seconds, -1 = keep loaded) or a duration such as 30m")
 
-    def warm(self) -> bool:
-        """Load the model without generating, so the first question is not a cold start."""
-        payload = {"model": self.config.name, "prompt": "", "stream": False, "keep_alive": self.keep_alive}
+    def _options(self, **extra):
+        return {"temperature": self.config.temperature, "num_ctx": self.config.num_ctx, **extra}
+
+    def _post_generate(self, payload) -> bool:
         request = urllib.request.Request(self.generate_url, json.dumps(payload).encode(),
                                          {"Content-Type": "application/json"})
         try:
@@ -113,8 +114,29 @@ class OllamaClient:
         except (OSError, ValueError, ModelError):
             return False
 
+    def warm(self, prefix=None) -> bool:
+        """Load the model, then let it read the fixed prompt prefix once.
+
+        Same num_ctx as real requests, so the server does not reload the model
+        for the first question. With raw Harmony the prefix (manuals, rules,
+        examples) is read here, in the background, instead of on the first
+        question; a failed prefill only costs that first question time."""
+        loaded = self._post_generate({"model": self.config.name, "prompt": "", "stream": False,
+                                      "keep_alive": self.keep_alive, "options": self._options()})
+        if loaded and prefix and self.raw_harmony:
+            self._post_generate({"model": self.config.name, "prompt": self._harmony_prefix(prefix), "raw": True,
+                                 "stream": False, "think": False, "keep_alive": self.keep_alive,
+                                 "options": self._options(num_predict=1)})
+        return loaded
+
     @staticmethod
     def _harmony_prompt(messages):
+        return OllamaClient._harmony_prefix(messages) + "<|start|>assistant<|channel|>final<|message|>"
+
+    @staticmethod
+    def _harmony_prefix(messages):
+        """Rendered messages only, without the generation start: an exact
+        prefix of every prompt that continues them."""
         parts = []
         for message in messages:
             if (not isinstance(message, dict) or set(message) != {"role", "content"}
@@ -127,7 +149,6 @@ class OllamaClient:
             role = message["role"]
             header = role + ("<|channel|>final" if role == "assistant" else "")
             parts.append(f"<|start|>{header}<|message|>{content}<|end|>")
-        parts.append("<|start|>assistant<|channel|>final<|message|>")
         return "".join(parts)
 
     @staticmethod
@@ -148,9 +169,7 @@ class OllamaClient:
     def chat(self, messages: list[dict], schema: dict | None = None) -> str:
         payload = {"model": self.config.name, "messages": messages, "stream": False,
                    "think": False, "keep_alive": self.keep_alive,
-                   "options": {"temperature": self.config.temperature,
-                                               "num_ctx": self.config.num_ctx,
-                                               "num_predict": 1024}}
+                   "options": self._options(num_predict=1024)}
         if schema is not None:
             payload["format"] = schema
         url = self.url
@@ -358,15 +377,15 @@ def check_selection(kind: str, value: str) -> str:
 # once and the tool choice only reads its short follow-up request.
 _SYSTEM = (
     "너는 한국어 포렌식 CLI 질문을 처리한다. [질문]이 오면 아래 칸 중 하나로 보내고, [도구 고르기]가 오면 "
-    "결과 분석에 쓸 화면을 고른다. 답변이나 조사를 하지 말고 스키마의 JSON 한 개만 출력한다.\n"
+    "query 질문에 쓸 화면을 고른다. 답변이나 조사를 하지 말고 스키마의 JSON 한 개만 출력한다.\n"
     + ROUTE_MANUAL + "\n" + VIEW_MANUAL + "\n"
     "[라우터 규칙]\n"
     "- understood: 질문이 원하는 것을 한 문장(80자 이내)으로 먼저 쓴다. '그거', '두 번째 거', '아까 그 IP'처럼 앞을 "
     "가리키는 말은 메모의 [직전 화면]·[되물은 말]을 보고 무엇인지 풀어 쓴다.\n"
     "- scope: 이 덤프·분석 결과·서버·보고서에 관한 질문이면 project. 포렌식·쿠버네티스 일반 개념만 물으면 general. "
     "인사·잡담·다른 주제면 off. general/off이면 route=none, action=null.\n"
-    "- '분석'이라는 단어만으로 새 분석을 시작하지 않는다. 분석이 끝났는지·어디까지 됐는지는 analyze의 get_status, "
-    "끝난 결과 안의 내용은 query다.\n"
+    "- '분석'이라는 단어만으로 새 분석을 시작하지 않는다. run 여러 건의 목록은 끝난 것이어도 server의 list_runs, "
+    "run 한 건이 끝났는지·어디까지 됐는지는 analyze의 get_status, 끝난 결과 안의 내용은 query다.\n"
     "- action은 칸 설명서에 적힌 도구 이름만 쓴다. query는 항상 null.\n"
     "- refs: 질문이 [직전 화면]의 항목을 가리킬 때만 그 #번호. 아니면 [].\n"
     "- mentions: 질문에 새로 나온 덤프(case)·run·pod·IOC 이름을 사용자가 쓴 그대로 넣는다. 목록에 없어도 고치거나 "
@@ -422,12 +441,15 @@ class Router:
         self.last_turn = None
 
     @classmethod
+    def prefix(cls) -> list[dict]:
+        """Fixed manuals, rules and examples: identical on every call."""
+        return [{"role": "system", "content": _SYSTEM}, *cls._examples()]
+
+    @classmethod
     def messages(cls, question: str, state: dict) -> list[dict]:
-        """Fixed manuals, rules and examples first (identical every call), then
-        the memo and the question the model reads last."""
+        """The fixed prefix first, then the memo and the question the model reads last."""
         from .memo import build
-        return [{"role": "system", "content": _SYSTEM}, *cls._examples(),
-                {"role": "user", "content": user_message(question, build(state))}]
+        return [*cls.prefix(), {"role": "user", "content": user_message(question, build(state))}]
 
     def route(self, question: str, state: dict) -> RouteDecision:
         self.last_turn = None

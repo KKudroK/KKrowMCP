@@ -30,23 +30,31 @@ class ManualTests(unittest.TestCase):
             self.assertIn(part, _SYSTEM)
         self.assertIn("VIEW_MANUAL", inspect.getsource(query_codeact.run))
 
+    def test_the_need_choice_does_not_reuse_prompt_words(self):
+        # 11-28: a choice named 분석 next to "결과 분석" drew all 21 answers.
+        from agent.cells.query import request
+        from agent.router import _SYSTEM
+        self.assertEqual(manual.NEEDS, ("show", "investigate"))
+        self.assertNotIn("결과 분석", _SYSTEM)
+        self.assertNotIn("분석", request({"run_id": "r1", "focus": {}}))
+
     def test_need_is_chosen_before_the_screens(self):
         self.assertEqual(list(schema()["properties"]), ["need", "screens"])
         self.assertEqual(schema()["properties"]["screens"]["maxItems"], manual.MAX_SCREENS)
 
     def test_plan_keeps_only_selectors_each_screen_accepts(self):
-        plan = parse_plan('{"need":"보기","screens":[{"view":"drift","kind":"memfd_fileless","query":"python","section":"tree"},'
+        plan = parse_plan('{"need":"show","screens":[{"view":"drift","kind":"memfd_fileless","query":"python","section":"tree"},'
                           '{"view":"pod","kind":"sharing","section":"tree"},{"view":"secrets","query":"-rf"}]}')
-        self.assertEqual(plan, {"need": "보기", "mode": "fixed", "screens": [
+        self.assertEqual(plan, {"need": "show", "mode": "fixed", "screens": [
             {"view": "drift", "kind": "memfd_fileless", "query": "python"}, {"view": "pod", "section": "tree"},
             {"view": "secrets"}]})
         self.assertEqual(describe(plan["screens"][1]), "pod(section=tree)")
-        plan = parse_plan('{"need":"분석","screens":[{"view":"drift"},{"view":"drift"},{"view":"timeline"}]}')
-        self.assertEqual(plan, {"need": "분석", "mode": "codeact", "screens": [{"view": "drift"}, {"view": "timeline"}]})
-        for raw in ('{"need":"보기","screens":[{"view":"memory"}]}', '{"need":"maybe","screens":[{"view":"pods"}]}',
-                    '{"need":"보기","screens":[]}', '{"need":"보기","screens":[{"view":"pods","x":1}]}',
-                    '{"need":"보기","screens":[{"view":"pods"}],"why":"x"}',
-                    '{"need":"보기","screens":[{"view":"a"},{"view":"b"},{"view":"c"},{"view":"d"}]}', "[]"):
+        plan = parse_plan('{"need":"investigate","screens":[{"view":"drift"},{"view":"drift"},{"view":"timeline"}]}')
+        self.assertEqual(plan, {"need": "investigate", "mode": "codeact", "screens": [{"view": "drift"}, {"view": "timeline"}]})
+        for raw in ('{"need":"show","screens":[{"view":"memory"}]}', '{"need":"maybe","screens":[{"view":"pods"}]}',
+                    '{"need":"show","screens":[]}', '{"need":"show","screens":[{"view":"pods","x":1}]}',
+                    '{"need":"show","screens":[{"view":"pods"}],"why":"x"}',
+                    '{"need":"show","screens":[{"view":"a"},{"view":"b"},{"view":"c"},{"view":"d"}]}', "[]"):
             with self.subTest(raw=raw), self.assertRaises((ValueError, TypeError)):
                 parse_plan(raw)
 

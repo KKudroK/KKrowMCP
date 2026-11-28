@@ -287,16 +287,18 @@ class RouterEvaluationTests(unittest.TestCase):
             {"id": "M1", "question": "변조랑 세션 같이 보여 줘", "expected": {"route": "query", "mode": "fixed", "views": ["sessions", "drift"]}},
             {"id": "V1", "question": "제일 위험한 게 뭐야?", "expected": {"route": "query", "mode": "codeact"}},
             {"id": "V2", "question": "그거 왜 의심스러워?", "expected": {"route": "query", "mode": "codeact"}}]}
-        model = Model('{"need":"보기","screens":[{"view":"drift"}]}',
-                      '{"need":"보기","screens":[{"view":"drift"},{"view":"sessions"}]}',
-                      '{"need":"분석","screens":[{"view":"summary"},{"view":"drift"}]}',
-                      '{"need":"보기","screens":[{"view":"memory"}]}')
+        model = Model('{"need":"show","screens":[{"view":"drift"}]}',
+                      '{"need":"show","screens":[{"view":"drift"},{"view":"sessions"}]}',
+                      '{"need":"investigate","screens":[{"view":"summary"},{"view":"drift"}]}',
+                      '{"need":"show","screens":[{"view":"memory"}]}')
         metrics, rows = self.ev.evaluate(Router(model), corpus, threshold=0.6)
-        self.assertEqual(metrics["answered_correctly"], 4)
+        self.assertEqual(metrics["answered_correctly"], 3)
         self.assertEqual(rows[0]["plan"]["screens"], [{"view": "drift"}])
         self.assertEqual(rows[1]["actual"]["view"], "none")  # two screens: no single view
-        self.assertEqual(rows[2]["actual"]["need"], "분석")
-        self.assertIn("plan_error", rows[3])                  # broken plan: scored as the CodeAct fallback
+        self.assertEqual(rows[2]["actual"]["need"], "investigate")
+        self.assertIn("plan_error", rows[3])                  # broken plan: recorded as the CodeAct fallback,
+        self.assertEqual(rows[3]["actual"]["mode"], "codeact")
+        self.assertFalse(rows[3]["exact_match"])              # but never scored as right
         self.assertEqual(metrics["plan_errors"], 1)
         self.assertEqual(metrics["picker_calls"], 4)
         self.assertEqual(rows[0]["ollama"]["prompt_eval_count"], 10)
