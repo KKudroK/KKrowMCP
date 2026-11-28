@@ -5,7 +5,7 @@ The router says what the analyst meant; this step decides what it refers to:
 - refs (#n): the actual item from the previous screen (memo), never a guess.
 - mentions: names exactly as typed, matched against the real lists from the
   server. No match or several matches: ask back with the real names.
-- query with view "none": no single fixed screen answers it, so CodeAct.
+The screen for a result question is chosen later, inside the query cell.
 """
 from __future__ import annotations
 
@@ -158,6 +158,4 @@ def resolve(agent, decision):
     if decision.mentions.get("ioc"):
         targets["iocs"].append(decision.mentions["ioc"])
     agent.targets = targets
-    if decision.route == "query" and decision.mode == "fixed" and decision.view == "none":
-        decision.mode = "codeact"
     return decision, None

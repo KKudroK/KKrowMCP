@@ -19,7 +19,8 @@ _STATUSES = {
     "missing": "결과 파일 없음", "error": "조회 실패", "partial": "일부 결과",
     "denied": "승인 거절", "cancelled": "취소됨", "expired": "승인 만료",
 }
-_VIEWS = {"summary": "전체 요약", "pods": "파드 목록", "diff": "레플리카 비교",
+_VIEWS = {"summary": "전체 요약", "nodes": "노드", "requests": "요청", "control-sockets": "제어 소켓",
+          "share-host": "호스트 공유", "pods": "파드 목록", "diff": "레플리카 비교",
           "pod": "파드 상세", "between": "통신", "chains": "연결 근거",
           "sessions": "세션", "drift": "변조 관측", "secrets": "비밀정보 메타데이터",
           "timeline": "타임라인"}

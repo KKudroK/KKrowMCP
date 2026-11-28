@@ -5,6 +5,8 @@ only the deterministic smoke router and is labeled accordingly in the output.
 Fields a router version does not produce (for example ``scope`` before the
 memo router) count as wrong, so older and newer routers can be compared on
 the same corpus. Per-group scores and Ollama prompt sizes/timings are kept.
+For result questions the router only picks the route; the query cell's
+screen picker then runs too, and its plan fills ``mode``/``view``.
 """
 from __future__ import annotations
 
@@ -20,6 +22,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from agent.cells.query import pick
+from agent.manual import VIEWS
 from agent.router import ModelError, OllamaClient, Router
 from agent.state import initial_state
 from mcp_server.config import Config
@@ -56,11 +60,31 @@ def evaluate(router, corpus, *, threshold):
         expected = entry["expected"]
         started = time.perf_counter()
         row = {"id": entry["id"], "group": _group(entry["id"]), "question": entry["question"], "expected": expected}
-        if getattr(router, "model", None) is not None and hasattr(router.model, "last_stats"):
-            router.model.last_stats = None
+        model = getattr(router, "model", None)
+        if model is not None and hasattr(model, "last_stats"):
+            model.last_stats = None
         try:
             decision = router.route(entry["question"], state)
             actual = asdict(decision)
+            stats = getattr(model, "last_stats", None)
+            if isinstance(stats, dict):
+                row["ollama"] = {k: stats.get(k) for k in _STATS}
+            if (decision.route == "query" and decision.mode != "codeact" and decision.view not in VIEWS
+                    and model is not None and not getattr(router, "offline", False)):
+                shown = (state.get("memo") or {}).get("items", [])
+                items = [item for item in shown if item.get("ref") in decision.refs]
+                model.last_stats = None
+                try:
+                    plan = pick(model, entry["question"], understood=decision.understood, items=items,
+                                focus_pod=(state.get("focus") or {}).get("pod"))
+                    actual["mode"] = "codeact" if plan["plan"] == "codeact" else "fixed"
+                    actual["view"] = plan["view"]
+                    row["plan"] = plan
+                except (ValueError, TypeError, KeyError) as exc:
+                    row["plan_error"] = f"{type(exc).__name__}: {exc}"
+                picked = getattr(model, "last_stats", None)
+                if isinstance(picked, dict):
+                    row["ollama_picker"] = {k: picked.get(k) for k in _STATS}
             asked_back = decision.confidence < threshold or bool(decision.ask_back)
             matched = _matches(actual, expected)
             # Route when labeled; scope-only questions (X/G) are judged by scope.
@@ -72,9 +96,6 @@ def evaluate(router, corpus, *, threshold):
             row.update(error=f"{type(exc).__name__}: {exc}", route_correct=False,
                        exact_match=False, answered_correctly=False, ask_back=False)
         row["elapsed_ms"] = round((time.perf_counter() - started) * 1000, 2)
-        stats = getattr(getattr(router, "model", None), "last_stats", None)
-        if isinstance(stats, dict):
-            row["ollama"] = {k: stats.get(k) for k in _STATS}
         rows.append(row)
     count = len(rows)
     answered = [row for row in rows if not row["ask_back"] and "error" not in row]
@@ -101,6 +122,11 @@ def evaluate(router, corpus, *, threshold):
         metrics["mean_prompt_tokens"] = round(sum(t["prompt_eval_count"] for t in timed) / len(timed), 1)
         metrics["mean_prompt_eval_ms"] = round(sum(t.get("prompt_eval_duration") or 0 for t in timed) / len(timed) / 1e6, 1)
         metrics["mean_total_ms"] = round(sum(t.get("total_duration") or 0 for t in timed) / len(timed) / 1e6, 1)
+    picked = [row["ollama_picker"] for row in rows if isinstance(row.get("ollama_picker"), dict)]
+    if picked:
+        metrics["picker_calls"] = len(picked)
+        metrics["mean_picker_prompt_tokens"] = round(sum(t.get("prompt_eval_count") or 0 for t in picked) / len(picked), 1)
+        metrics["mean_picker_total_ms"] = round(sum(t.get("total_duration") or 0 for t in picked) / len(picked) / 1e6, 1)
     return metrics, rows
 
 

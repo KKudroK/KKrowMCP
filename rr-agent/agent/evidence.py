@@ -11,7 +11,8 @@ from mcp_server.shaping import redact
 
 _ID = re.compile(r"^(?:E-[a-f0-9]{16}|[DCS]-[A-Za-z0-9_-]+)$")
 _INDEX = re.compile(r"^(?:0|[1-9][0-9]*)$")
-_VIEWS = {"sessions": "세션", "drift": "변조 흔적", "summary": "요약", "pods": "파드",
+_VIEWS = {"sessions": "세션", "drift": "변조 흔적", "summary": "요약", "pods": "파드", "nodes": "노드",
+          "requests": "요청", "control-sockets": "제어 소켓", "share-host": "호스트 공유",
           "pod": "파드 상세", "diff": "비교", "between": "통신", "chains": "연결 근거",
           "secrets": "비밀정보", "timeline": "타임라인"}
 _LABELS = {"session_id": "세션 ID", "drift_id": "변조 항목 ID", "node_name": "노드",

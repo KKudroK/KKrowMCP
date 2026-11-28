@@ -22,6 +22,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agent.graph import InvestigationAgent
+from agent.cells.query import parse_plan
 from agent.router import OllamaClient, RouteDecision, safe_text
 from agent.cells import query_codeact
 from mcp_server.client import MCPClientService
@@ -182,15 +183,18 @@ def main():
                 agent.handle("/use " + args.run)
             before = len(model.calls)
             result = agent.handle(question)
-            decisions = []
+            decisions, plans = [], []
             for call in model.calls[before:]:
-                if (call.get("schema") or {}).get("properties", {}).get("route"):
-                    try:
+                properties = (call.get("schema") or {}).get("properties", {})
+                try:
+                    if properties.get("route"):
                         decisions.append(asdict(RouteDecision.parse(call["response"])))
-                    except (KeyError, ValueError, TypeError):
-                        pass
+                    elif properties.get("plan"):  # the query cell's screen choice
+                        plans.append(parse_plan(call["response"]))
+                except (KeyError, ValueError, TypeError):
+                    pass
             return {"question": question, "langgraph_active": agent._graph is not None,
-                    "decisions": decisions, "result": result}
+                    "decisions": decisions, "plans": plans, "result": result}
 
         stage("korean_server_question", lambda: ask("현재 서버의 메모리와 디스크 사용 상태를 보여줘."),
               lambda value: value["langgraph_active"] and value["result"].get("status") == "ok"
@@ -210,7 +214,8 @@ def main():
                       lambda value: value.get("status") == "ok" and bool(value.get("evidence", {}).get("id")))
             stage("korean_fixed_query", lambda: ask("선택한 분석 결과의 전체 요약(summary)을 보여줘."),
                   lambda value: value["result"].get("status") == "ok" and bool(value["decisions"])
-                  and value["decisions"][0]["route"] == "query" and value["decisions"][0]["mode"] == "fixed")
+                  and value["decisions"][0]["route"] == "query" and bool(value["plans"])
+                  and value["plans"][0]["plan"] == "view")
 
             code = ("import json,os\nsummary=get_result(view='summary',limit=2)\npods=get_result(view='pods',limit=2)\n"
                     "print(json.dumps({'uid':os.getuid(),'run_id':run_id,'summary_status':summary.get('status'),"
@@ -233,8 +238,9 @@ def main():
             question = "선택한 분석 결과의 pods와 summary를 조합해 관측된 Pod와 남은 증거 범위를 CodeAct로 조사해줘. 근거 ID를 함께 제시해줘."
             custom = stage("korean_codeact_question", lambda: ask(question),
                            lambda value: value["result"].get("status") == "ok" and bool(value["decisions"])
-                           and value["decisions"][0]["route"] == "query" and value["decisions"][0]["mode"] == "codeact")
-            if not custom or not any(d["route"] == "query" and d["mode"] == "codeact" for d in custom.get("decisions", [])):
+                           and value["decisions"][0]["route"] == "query" and bool(value["plans"])
+                           and value["plans"][0]["plan"] == "codeact")
+            if not custom or not any(p["plan"] == "codeact" for p in custom.get("plans", [])):
                 # Keep router failure above. Independently exercise the actual
                 # model-driven CodeAct cell, explicitly labelled as a direct call.
                 def direct_codeact():

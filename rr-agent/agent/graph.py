@@ -193,9 +193,10 @@ class InvestigationAgent:
         return resolve(self, decision)
 
     def _execute_cell(self, decision):
-        from .cells import analyze, ioc, query_codeact, query_fixed, report, server
+        from .cells import analyze, ioc, query, report, server
+        # The query cell chooses its own screens (or CodeAct) from the manual.
         handler = {"server": server, "analyze": analyze, "ioc": ioc, "report": report,
-                   "query": query_codeact if decision.mode == "codeact" else query_fixed}[decision.route]
+                   "query": query}[decision.route]
         # The answer node turns every cell result into the analyst-facing text.
         return handler.run(self, decision)
 
