@@ -1,6 +1,6 @@
 {
-  "schema_version": 2,
-  "description": "44 hand-labeled Korean routing questions. Router-only evaluation; no tool execution or factual investigation. S/A/Q/I/R: one clear route. F: follow-ups that need the previous screen (context.turns for the status-digest router, context.memo for the memo router). N: names that must be kept as typed for code matching. V: questions no single fixed view answers. X/G: off-topic and general-knowledge questions. Offline scores do not measure model accuracy.",
+  "schema_version": 3,
+  "description": "47 hand-labeled Korean routing questions. Router-only evaluation; no tool execution or factual investigation. S/A/Q/I/R: one clear route. F: follow-ups that need the previous screen (context.turns for the status-digest router, context.memo for the memo router). N: names that must be kept as typed for code matching. V: questions no single fixed view answers. M: 보기 questions that show several screens as they are (no CodeAct); views compare as sets. X/G: off-topic and general-knowledge questions. Offline scores do not measure model accuracy.",
   "default_context": {
     "case_id": "worker-a",
     "run_id": "w1-final",
@@ -531,6 +531,42 @@
       "expected": {
         "route": "query",
         "mode": "codeact"
+      }
+    },
+    {
+      "id": "M01",
+      "question": "변조 흔적이랑 세션 같이 보여 줘",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "views": [
+          "drift",
+          "sessions"
+        ]
+      }
+    },
+    {
+      "id": "M02",
+      "question": "파드 목록이랑 전체 요약 같이 보여 줘",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "views": [
+          "pods",
+          "summary"
+        ]
+      }
+    },
+    {
+      "id": "M03",
+      "question": "타임라인하고 변조 흔적 둘 다 보여 줘",
+      "expected": {
+        "route": "query",
+        "mode": "fixed",
+        "views": [
+          "timeline",
+          "drift"
+        ]
       }
     },
     {

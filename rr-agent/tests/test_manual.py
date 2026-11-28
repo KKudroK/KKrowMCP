@@ -2,7 +2,7 @@
 import unittest
 
 from agent import manual
-from agent.cells.query import PICK_SYSTEM, parse_plan
+from agent.cells.query import describe, parse_plan, schema
 from mcp_server import rrudrok_cli
 
 
@@ -22,22 +22,31 @@ class ManualTests(unittest.TestCase):
         for section in manual.POD_SECTIONS:
             self.assertIn(section, manual.VIEW_MANUAL)
 
-    def test_picker_and_codeact_read_the_same_view_manual(self):
+    def test_router_and_tool_choice_share_one_prefix_with_both_manuals(self):
         import inspect
         from agent.cells import query_codeact
-        self.assertTrue(PICK_SYSTEM.startswith(manual.VIEW_MANUAL))
+        from agent.router import _SYSTEM
+        for part in (manual.ROUTE_MANUAL, manual.VIEW_MANUAL, manual.PICK_RULES):
+            self.assertIn(part, _SYSTEM)
         self.assertIn("VIEW_MANUAL", inspect.getsource(query_codeact.run))
 
-    def test_plan_keeps_only_selectors_the_screen_accepts(self):
-        self.assertEqual(parse_plan('{"plan":"view","view":"drift","kind":"memfd_fileless","query":"python","section":"tree"}'),
-                         {"plan": "view", "view": "drift", "why": "", "kind": "memfd_fileless", "query": "python"})
-        self.assertEqual(parse_plan('{"plan":"view","view":"pod","kind":"sharing","section":"tree"}'),
-                         {"plan": "view", "view": "pod", "why": "", "section": "tree"})
-        self.assertEqual(parse_plan('{"plan":"view","view":"secrets","query":"-rf"}'),
-                         {"plan": "view", "view": "secrets", "why": ""})
-        self.assertEqual(parse_plan('{"plan":"codeact","view":"none","why":"여러 화면"}'),
-                         {"plan": "codeact", "view": "none", "why": "여러 화면"})
-        for raw in ('{"plan":"view","view":"memory"}', '{"plan":"maybe"}', '{"plan":"view","view":"pods","x":1}', "[]"):
+    def test_need_is_chosen_before_the_screens(self):
+        self.assertEqual(list(schema()["properties"]), ["need", "screens"])
+        self.assertEqual(schema()["properties"]["screens"]["maxItems"], manual.MAX_SCREENS)
+
+    def test_plan_keeps_only_selectors_each_screen_accepts(self):
+        plan = parse_plan('{"need":"보기","screens":[{"view":"drift","kind":"memfd_fileless","query":"python","section":"tree"},'
+                          '{"view":"pod","kind":"sharing","section":"tree"},{"view":"secrets","query":"-rf"}]}')
+        self.assertEqual(plan, {"need": "보기", "mode": "fixed", "screens": [
+            {"view": "drift", "kind": "memfd_fileless", "query": "python"}, {"view": "pod", "section": "tree"},
+            {"view": "secrets"}]})
+        self.assertEqual(describe(plan["screens"][1]), "pod(section=tree)")
+        plan = parse_plan('{"need":"분석","screens":[{"view":"drift"},{"view":"drift"},{"view":"timeline"}]}')
+        self.assertEqual(plan, {"need": "분석", "mode": "codeact", "screens": [{"view": "drift"}, {"view": "timeline"}]})
+        for raw in ('{"need":"보기","screens":[{"view":"memory"}]}', '{"need":"maybe","screens":[{"view":"pods"}]}',
+                    '{"need":"보기","screens":[]}', '{"need":"보기","screens":[{"view":"pods","x":1}]}',
+                    '{"need":"보기","screens":[{"view":"pods"}],"why":"x"}',
+                    '{"need":"보기","screens":[{"view":"a"},{"view":"b"},{"view":"c"},{"view":"d"}]}', "[]"):
             with self.subTest(raw=raw), self.assertRaises((ValueError, TypeError)):
                 parse_plan(raw)
 

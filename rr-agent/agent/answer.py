@@ -41,6 +41,7 @@ _TRUNCATED_NOTE = "※ 원본 결과가 잘려 일부만 봤습니다. 보이지
 # Routes whose answers the model writes. Everything else stays fixed text.
 MODEL_ROUTES = ("query", "ioc")
 _QUERY_FAILED_NOTE = "조회에 실패한 것이라 '결과 없음'으로 판단하면 안 됩니다."
+_FAILED_NOTE = "※ 조회하지 못한 화면: {}. 조회 실패라서 결과가 없다고 판단할 수 없습니다."
 
 _MODEL_ERRORS = {
     "timeout": "모델 응답이 제한 시간 안에 오지 않았습니다. CPU에서는 첫 질문에 모델을 올리느라 오래 걸릴 수 있으니 잠시 뒤 다시 물어봐 주세요.",
@@ -163,6 +164,9 @@ class AnswerNode:
         if not text:
             return None
         notes = []
+        failed = [f.get("view") for f in result.get("failed") or [] if isinstance(f, dict) and isinstance(f.get("view"), str)]
+        if failed:
+            notes.append(_FAILED_NOTE.format(", ".join(failed)))
         if ids:
             if self._truncated(result):
                 notes.append(_TRUNCATED_NOTE)
@@ -206,7 +210,8 @@ class AnswerNode:
     @staticmethod
     def _truncated(result):
         evidence = result.get("evidence")
-        if isinstance(evidence, dict) and evidence.get("truncated") is True:
+        envelopes = evidence if isinstance(evidence, list) else [evidence]
+        if any(isinstance(env, dict) and env.get("truncated") is True for env in envelopes):
             return True
         return any(isinstance(row, dict) and row.get("truncated") is True for row in result.get("rows", []) or [])
 

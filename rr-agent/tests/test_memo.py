@@ -207,48 +207,96 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual([n for n, _ in self.service.calls].count("list_dumps"), 2)
         self.assertEqual(self.tools(), [])
 
-    def plan(self, **value):
-        base = {"why": "", "plan": "view", "view": "drift", "kind": None, "query": None, "section": None}
-        base.update(value)
-        return json.dumps(base, ensure_ascii=False)
+    @staticmethod
+    def plan(need="보기", *screens):
+        return json.dumps({"need": need, "screens": list(screens) or [{"view": "drift"}]}, ensure_ascii=False)
+
+    def tool_choices(self):
+        return [m for m in self.model.messages if m[-1]["content"].startswith("[도구 고르기]")]
 
     def test_query_cell_picks_the_screen_and_its_selectors(self):
-        agent = self.agent(decision(view="none"), self.plan(view="drift", kind="memfd_fileless"))
+        agent = self.agent(decision(view="none"), self.plan("보기", {"view": "drift", "kind": "memfd_fileless"}))
         agent.handle("/use w1-final")
         agent.handle("memfd 흔적 있어?")
         self.assertEqual(self.service.calls[-1], ("get_result", {"run_id": "w1-final", "view": "drift", "limit": 30,
                                                                  "offset": 0, "kind": "memfd_fileless"}))
-        picker = [m for m in self.model.messages if m[0]["content"].startswith("[화면 설명서]")]
-        self.assertEqual(len(picker), 1)
-        self.assertIn("질문: memfd 흔적 있어?", picker[0][1]["content"])
+        choices = self.tool_choices()
+        self.assertEqual(len(choices), 1)
         self.assertEqual(agent.state["memo"]["last"]["view"], "drift")
+        self.assertEqual(agent.query_plan["need"], "보기")
+
+    def test_tool_choice_continues_the_router_conversation(self):
+        routed = decision(view="none")
+        agent = self.agent(routed, self.plan())
+        agent.handle("/use w1-final")
+        agent.handle("memfd 흔적 있어?")
+        router_call = next(m for m in self.model.messages if m[-1]["content"].endswith("[질문] memfd 흔적 있어?"))
+        choice = self.tool_choices()[0]
+        # Same prefix, memo and question, then the router's answer exactly as written.
+        self.assertEqual(choice[:-1], [*router_call, {"role": "assistant", "content": routed}])
+        self.assertIn("[현재 선택] run=w1-final pod=없음", choice[-1]["content"])
 
     def test_selectors_a_screen_does_not_accept_are_dropped(self):
-        agent = self.agent(decision(view="none"), self.plan(view="pods", kind="memfd_fileless", query="x", section="tree"))
+        agent = self.agent(decision(view="none"),
+                           self.plan("보기", {"view": "pods", "kind": "memfd_fileless", "query": "x", "section": "tree"}))
         agent.handle("/use w1-final")
         agent.handle("파드들 보여 줘")
         self.assertEqual(self.service.calls[-1], ("get_result", {"run_id": "w1-final", "view": "pods", "limit": 30, "offset": 0}))
 
-    def test_several_screens_go_to_codeact_and_a_broken_plan_too(self):
-        for plan in (self.plan(plan="codeact", view="none"), '{"plan":"view","view":"memory"}'):
+    def test_show_with_two_screens_reads_both_without_codeact(self):
+        agent = self.agent(decision(view="none"), self.plan("보기", {"view": "drift"}, {"view": "pods"}))
+        agent.handle("/use w1-final")
+        with patch("agent.cells.query_codeact.run") as codeact:
+            result = agent.handle("변조 흔적이랑 파드 목록 같이 보여 줘")
+        self.assertEqual(codeact.call_count, 0)
+        self.assertEqual([args["view"] for name, args in self.service.calls if name == "get_result"], ["drift", "pods"])
+        self.assertEqual(result["views"], ["drift", "pods"])
+        self.assertIn(E1, result["message"])
+        self.assertIn("E-1111111111111111", result["message"])
+        # Rows of both screens, numbered in screen order.
+        self.assertEqual([i["ref"] for i in agent.state["memo"]["items"]], ["#1", "#2", "#3", "#4"])
+        self.assertEqual(agent.state["memo"]["last"]["view"], "drift+pods")
+        self.assertIn("[직전 처리] query · 고정 · 변조 흔적+파드", memo.build(agent.state))
+
+    def test_analysis_goes_to_codeact_and_a_broken_plan_too(self):
+        for plan in (self.plan("분석", {"view": "drift"}, {"view": "timeline"}), '{"need":"보기","screens":[{"view":"memory"}]}'):
             with self.subTest(plan=plan):
                 agent = self.agent(decision(view="none"), plan)
                 agent.handle("/use w1-final")
                 with patch("agent.cells.query_codeact.run", return_value={"status": "ok", "message": "조사함"}) as codeact:
                     agent.handle("제일 위험한 게 뭐야?")
                 self.assertEqual(codeact.call_count, 1)
-                self.assertEqual(agent.query_plan["plan"], "codeact")
+                self.assertEqual(agent.query_plan["mode"], "codeact")
                 self.assertEqual(agent.state["memo"]["last"]["mode"], "codeact")
 
-    def test_pointed_items_reach_the_picker(self):
+    def test_screens_reach_codeact_as_its_starting_hint(self):
+        from agent.cells.query_codeact import _task
+        agent = self.agent()
+        agent.state["question"] = "그 memfd 프로세스가 뭘 했는지 파 봐"
+        agent.query_plan = json.loads(self.plan("분석", {"view": "drift", "kind": "memfd_fileless"},
+                                                {"view": "pod", "section": "tree"}))
+        self.assertIn("먼저 볼 화면: drift(kind=memfd_fileless), pod(section=tree)", _task(agent))
+        agent.query_plan = None
+        self.assertNotIn("먼저 볼 화면", _task(agent))
+
+    def test_pod_screen_without_a_pod_asks_with_the_real_pods(self):
+        agent = self.agent(decision(view="none"), self.plan("보기", {"view": "pod", "section": "tree"}))
+        agent.handle("/use w1-final")
+        result = agent.handle("프로세스 계보 보여 줘")
+        self.assertEqual(result["status"], "clarification")
+        self.assertIn("lab/report-api, lab/billing", result["message"])
+        self.assertNotIn("pod", [args.get("view") for name, args in self.service.calls if name == "get_result"])
+
+    def test_pointed_items_reach_the_tool_choice(self):
         agent = self.agent(decision(view="drift"), decision(view="none", refs=["#2"], understood="#2 python3 상세"),
-                           self.plan(view="pod", section="tree"))
+                           self.plan("보기", {"view": "pod", "section": "tree"}))
         agent.handle("/use w1-final")
         agent.handle("변조 흔적 보여 줘")
         agent.handle("두 번째 거 프로세스 계보")
-        picker = [m for m in self.model.messages if m[0]["content"].startswith("[화면 설명서]")][-1][1]["content"]
-        self.assertIn("가리킨 항목 #2: 변조 흔적 drift:51", picker)
-        self.assertIn("선택된 파드: lab/billing", picker)
+        choice = self.tool_choices()[-1]
+        self.assertIn("#2 변조 흔적 drift:51", choice[-3]["content"])  # the memo the router read
+        self.assertIn('"refs": ["#2"]', choice[-2]["content"])        # the router's own answer
+        self.assertIn("pod=lab/billing", choice[-1]["content"])       # selected by resolve since
         self.assertEqual(self.service.calls[-1][1]["view"], "pod")
         self.assertEqual(self.service.calls[-1][1]["section"], "tree")
 

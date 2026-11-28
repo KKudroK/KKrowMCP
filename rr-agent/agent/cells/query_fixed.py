@@ -1,4 +1,18 @@
-from ..router import VIEWS
+"""Fixed screens: one rrudrok view per call, selectors checked by the cell."""
+from ..router import VIEWS, RouteDecision, safe_text
+
+_SELECTORS = ("kind", "query", "section")
+
+
+def _which_pod(agent):
+    """Ask with the real pod names instead of a fixed example."""
+    from ..resolve import _pods
+    pods = _pods(agent)
+    if not pods:
+        return {"status": "clarification", "message": "어떤 파드를 볼까요? /pod namespace/name 으로 선택할 수 있습니다."}
+    shown = ", ".join(pods[:10]) + (f" 외 {len(pods) - 10}개" if len(pods) > 10 else "")
+    return {"status": "clarification",
+            "message": f"어떤 파드를 볼까요? 있는 파드: {shown}. 이름을 넣어 다시 말씀하거나 /pod namespace/name 으로 골라 주세요."}
 
 
 def run(agent, decision):
@@ -7,7 +21,7 @@ def run(agent, decision):
     if decision.view not in VIEWS:
         raise ValueError("Unsupported fixed view")
     args = {"run_id": agent.state["run_id"], "view": decision.view, "limit": 30, "offset": 0}
-    for key in ("kind", "query", "section"):
+    for key in _SELECTORS:
         value = decision.filters.get(key)
         if value:
             args[key] = value
@@ -15,5 +29,32 @@ def run(agent, decision):
     if agent.state["focus"].get("pod") and decision.view not in ("summary", "pods", "diff"):
         args["pod"] = agent.state["focus"]["pod"]
     if decision.view == "pod" and "pod" not in args:
-        return {"status": "clarification", "message": "어떤 Pod를 볼까요? /pod namespace/name 으로 선택할 수 있습니다."}
+        return _which_pod(agent)
     return agent.call("get_result", args)
+
+
+def run_screens(agent, screens):
+    """보기 with several screens: each one as it is, side by side, no CodeAct.
+
+    One result with every envelope in screen order; the memo numbers their
+    rows the same way. A screen that failed is listed, never dropped quietly."""
+    results = []
+    for screen in screens:
+        decision = RouteDecision("query", view=screen["view"],
+                                 filters={key: screen[key] for key in _SELECTORS if screen.get(key)})
+        result = run(agent, decision)
+        if result.get("status") == "clarification":
+            return result  # e.g. which pod: one question, before any partial answer
+        results.append((screen, result))
+    shown = [(screen, result) for screen, result in results
+             if result.get("status") == "ok" and isinstance(result.get("evidence"), dict)]
+    if not shown:
+        return results[0][1]
+    combined = {"status": "ok", "evidence": [result["evidence"] for _, result in shown],
+                "views": [screen["view"] for screen, _ in shown]}
+    failed = [{"view": screen["view"], "status": result.get("status"),
+               "error": safe_text(str(result.get("error") or ""))[:200]}
+              for screen, result in results if (screen, result) not in shown]
+    if failed:
+        combined["failed"] = failed
+    return combined

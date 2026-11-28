@@ -168,9 +168,12 @@ def update(state: dict, question: str, decision, result: dict, message: str, sou
     if previous and not same_turn:
         memo["history"] = (memo["history"] + [previous])[-4:]
     status = result.get("status")
+    views = result.get("views")
+    shown = ("+".join(v for v in views if isinstance(v, str)) if isinstance(views, list) and views
+             else getattr(decision, "view", None))
     memo["last"] = {"question": clean(question, 120),
                     "route": getattr(decision, "route", None), "mode": getattr(decision, "mode", None),
-                    "view": getattr(decision, "view", None), "action": getattr(decision, "action", None),
+                    "view": shown, "action": getattr(decision, "action", None),
                     "status": status if isinstance(status, str) else None}
     memo["asked"] = ({"question": clean(message, 160), "route": decision.route, "action": decision.action}
                      if status == "clarification" and decision is not None and decision.route != "none" else None)
@@ -265,7 +268,7 @@ def build(state: dict) -> str:
         if last.get("route") == "query":
             what.append(_MODES.get(last.get("mode"), last.get("mode") or "?"))
             if last.get("view") and last.get("view") != "none":
-                what.append(_KINDS.get(last["view"], last["view"]))
+                what.append("+".join(_KINDS.get(v, v) for v in str(last["view"]).split("+")))
         elif last.get("action"):
             what.append(last["action"])
         add(2, "[직전 처리] " + " · ".join(clean(w, 30) for w in what) + " → " + _STATUS.get(last.get("status"), clean(last.get("status") or "?", 20)))

@@ -6,7 +6,12 @@ Fields a router version does not produce (for example ``scope`` before the
 memo router) count as wrong, so older and newer routers can be compared on
 the same corpus. Per-group scores and Ollama prompt sizes/timings are kept.
 For result questions the router only picks the route; the query cell's
-screen picker then runs too, and its plan fills ``mode``/``view``.
+tool choice then runs too, exactly as the agent runs it: it continues the
+router's conversation (same prefix, memo, question and the router's own
+answer) with the short [도구 고르기] request. Its plan fills ``need``, ``mode``,
+``views`` and ``view`` (the one screen of a single-screen 보기, else "none").
+A plan the model breaks counts as CodeAct, which is what the agent then does,
+and is listed under ``plan_errors``.
 """
 from __future__ import annotations
 
@@ -22,7 +27,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from agent.cells.query import pick
+from agent.cells.query import pick, request as pick_request
 from agent.manual import VIEWS
 from agent.router import ModelError, OllamaClient, Router
 from agent.state import initial_state
@@ -71,20 +76,24 @@ def evaluate(router, corpus, *, threshold):
                 row["ollama"] = {k: stats.get(k) for k in _STATS}
             if (decision.route == "query" and decision.mode != "codeact" and decision.view not in VIEWS
                     and model is not None and not getattr(router, "offline", False)):
-                shown = (state.get("memo") or {}).get("items", [])
-                items = [item for item in shown if item.get("ref") in decision.refs]
+                turn = getattr(router, "last_turn", None)
+                base = turn["messages"] if turn else router.messages(entry["question"], state)
                 model.last_stats = None
                 try:
-                    plan = pick(model, entry["question"], understood=decision.understood, items=items,
-                                focus_pod=(state.get("focus") or {}).get("pod"))
-                    actual["mode"] = "codeact" if plan["plan"] == "codeact" else "fixed"
-                    actual["view"] = plan["view"]
+                    plan = pick(model, base, pick_request(state))
+                    views = [screen["view"] for screen in plan["screens"]]
+                    actual.update(need=plan["need"], mode=plan["mode"], views=views,
+                                  view=views[0] if plan["mode"] == "fixed" and len(views) == 1 else "none")
                     row["plan"] = plan
                 except (ValueError, TypeError, KeyError) as exc:
+                    # The agent falls back to CodeAct; score what it would do.
+                    actual.update(need=None, mode="codeact", views=[], view="none")
                     row["plan_error"] = f"{type(exc).__name__}: {exc}"
                 picked = getattr(model, "last_stats", None)
                 if isinstance(picked, dict):
                     row["ollama_picker"] = {k: picked.get(k) for k in _STATS}
+            elif actual.get("view") in VIEWS:
+                actual["views"] = [actual["view"]]  # preselected (offline router)
             asked_back = decision.confidence < threshold or bool(decision.ask_back)
             matched = _matches(actual, expected)
             # Route when labeled; scope-only questions (X/G) are judged by scope.
@@ -104,7 +113,8 @@ def evaluate(router, corpus, *, threshold):
                "exact_match": sum(row["exact_match"] for row in rows),
                "answered_correctly": sum(row["answered_correctly"] for row in rows),
                "ask_backs": sum(row["ask_back"] for row in rows),
-               "errors": sum("error" in row for row in rows)}
+               "errors": sum("error" in row for row in rows),
+               "plan_errors": sum("plan_error" in row for row in rows)}
     metrics.update(route_accuracy=metrics["route_correct"] / count if count else 0,
                    exact_accuracy=metrics["answered_correctly"] / count if count else 0,
                    ask_back_rate=metrics["ask_backs"] / count if count else 0,
@@ -126,6 +136,7 @@ def evaluate(router, corpus, *, threshold):
     if picked:
         metrics["picker_calls"] = len(picked)
         metrics["mean_picker_prompt_tokens"] = round(sum(t.get("prompt_eval_count") or 0 for t in picked) / len(picked), 1)
+        metrics["mean_picker_prompt_eval_ms"] = round(sum(t.get("prompt_eval_duration") or 0 for t in picked) / len(picked) / 1e6, 1)
         metrics["mean_picker_total_ms"] = round(sum(t.get("total_duration") or 0 for t in picked) / len(picked) / 1e6, 1)
     return metrics, rows
 
@@ -146,7 +157,7 @@ def main(argv=None):
         parser.error("Question IDs must be unique")
     router = Router(None if args.offline else OllamaClient(cfg.model), offline=args.offline)
     metrics, rows = evaluate(router, corpus, threshold=cfg.model.confidence_threshold)
-    result = {"schema_version": 2, "created_at": datetime.now(timezone.utc).isoformat(),
+    result = {"schema_version": 3, "created_at": datetime.now(timezone.utc).isoformat(),
               "evaluation": "deterministic_offline_baseline" if args.offline else "ollama_router",
               "llm_exercised": not args.offline and any("error" not in row for row in rows),
               "model": None if args.offline else cfg.model.name,

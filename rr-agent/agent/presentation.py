@@ -270,6 +270,15 @@ def render_result(result: dict) -> str | None:
     if status == "ok":
         if isinstance(result.get("evidence"), dict):
             return render_evidence(result["evidence"])
+        if isinstance(result.get("evidence"), list):  # 보기 with several screens
+            parts = [render_evidence(env) for env in result["evidence"] if isinstance(env, dict)]
+            parts = [part for part in parts if part is not None]
+            for failed in result.get("failed") or []:
+                if isinstance(failed, dict):
+                    parts.append(f"※ {_VIEWS.get(failed.get('view'), '일부')} 화면은 조회하지 못했습니다. "
+                                 "조회 실패라서 결과가 없다고 판단할 수 없습니다.")
+            if parts:
+                return "\n\n".join(parts)[:12000]
         if isinstance(result.get("rows"), list):
             parts = [render_evidence({"id": row["evidence_id"], "data": row})
                      for row in result["rows"] if isinstance(row, dict) and "evidence_id" in row]
