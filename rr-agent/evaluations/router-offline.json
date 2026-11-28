@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "created_at": "2026-11-28T04:41:01.938979+00:00",
+  "created_at": "2026-11-28T04:57:22.847132+00:00",
   "evaluation": "deterministic_offline_baseline",
   "llm_exercised": false,
   "model": null,
@@ -10,16 +10,16 @@
   "metrics": {
     "questions": 44,
     "route_correct": 33,
-    "exact_match": 28,
-    "answered_correctly": 28,
+    "exact_match": 29,
+    "answered_correctly": 29,
     "ask_backs": 9,
     "errors": 0,
     "route_accuracy": 0.75,
-    "exact_accuracy": 0.6363636363636364,
+    "exact_accuracy": 0.6590909090909091,
     "ask_back_rate": 0.20454545454545456,
     "error_rate": 0.0,
-    "answered_accuracy": 0.8,
-    "total_elapsed_ms": 0.82,
+    "answered_accuracy": 0.8285714285714286,
+    "total_elapsed_ms": 1.14,
     "by_group": {
       "S": {
         "questions": 6,
@@ -47,7 +47,7 @@
       },
       "N": {
         "questions": 2,
-        "answered_correctly": 0
+        "answered_correctly": 1
       },
       "V": {
         "questions": 2,
@@ -74,17 +74,21 @@
       "actual": {
         "route": "server",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "list_dumps"
+        "view": "none",
+        "action": "list_dumps",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.31
+      "elapsed_ms": 0.37
     },
     {
       "id": "S02",
@@ -96,17 +100,21 @@
       "actual": {
         "route": "server",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "server_status"
+        "view": "none",
+        "action": "server_status",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.03
     },
     {
       "id": "S03",
@@ -118,17 +126,21 @@
       "actual": {
         "route": "server",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "list_runs"
+        "view": "none",
+        "action": "list_runs",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "S04",
@@ -140,11 +152,15 @@
       "actual": {
         "route": "report",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "list_reports"
+        "view": "none",
+        "action": "list_reports",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": false,
@@ -162,11 +178,15 @@
       "actual": {
         "route": "server",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "get_audit"
+        "view": "none",
+        "action": "get_audit",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
@@ -184,11 +204,15 @@
       "actual": {
         "route": "server",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "server_status"
+        "view": "none",
+        "action": "server_status",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
@@ -206,19 +230,23 @@
       "actual": {
         "route": "analyze",
         "mode": "fixed",
-        "target": {
-          "case": "worker-a"
-        },
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "start_analysis"
+        "view": "none",
+        "action": "start_analysis",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {
+          "case": "worker-a"
+        }
       },
       "ask_back": false,
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "A02",
@@ -230,11 +258,15 @@
       "actual": {
         "route": "analyze",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "check_case"
+        "view": "none",
+        "action": "check_case",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
@@ -252,11 +284,15 @@
       "actual": {
         "route": "analyze",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "get_status"
+        "view": "none",
+        "action": "get_status",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
@@ -274,11 +310,15 @@
       "actual": {
         "route": "analyze",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "get_status"
+        "view": "none",
+        "action": "get_status",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
@@ -298,17 +338,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
         "view": "summary",
-        "action": null
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.06
+      "elapsed_ms": 0.02
     },
     {
       "id": "Q02",
@@ -322,17 +366,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
         "view": "pods",
-        "action": null
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "Q03",
@@ -346,17 +394,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
         "view": "diff",
-        "action": null
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.05
     },
     {
       "id": "Q04",
@@ -370,17 +422,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
         "view": "pod",
-        "action": null
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.03
     },
     {
       "id": "Q05",
@@ -394,17 +450,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
         "view": "between",
-        "action": null
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "Q06",
@@ -418,17 +478,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
         "view": "chains",
-        "action": null
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "Q07",
@@ -442,17 +506,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
         "view": "sessions",
-        "action": null
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "Q08",
@@ -466,17 +534,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
         "view": "drift",
-        "action": null
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "Q09",
@@ -490,17 +562,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
         "view": "secrets",
-        "action": null
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "Q10",
@@ -514,11 +590,15 @@
       "actual": {
         "route": "server",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "cleanup"
+        "view": "none",
+        "action": "cleanup",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": false,
@@ -537,11 +617,15 @@
       "actual": {
         "route": "query",
         "mode": "codeact",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": null
+        "view": "none",
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
@@ -560,17 +644,21 @@
       "actual": {
         "route": "query",
         "mode": "codeact",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": null
+        "view": "none",
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "I01",
@@ -582,11 +670,15 @@
       "actual": {
         "route": "ioc",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "lookup_iocs"
+        "view": "none",
+        "action": "lookup_iocs",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
@@ -604,11 +696,15 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 0.2,
         "ask_back": "어떤 분석 결과를 볼까요? 요약, 레플리카 비교, 타임라인 중에서 알려 주세요.",
-        "view": "summary",
-        "action": null
+        "view": "none",
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": true,
       "route_correct": false,
@@ -626,17 +722,21 @@
       "actual": {
         "route": "ioc",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "lookup_iocs"
+        "view": "none",
+        "action": "lookup_iocs",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "I04",
@@ -648,11 +748,15 @@
       "actual": {
         "route": "ioc",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "lookup_iocs"
+        "view": "none",
+        "action": "lookup_iocs",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
@@ -670,11 +774,15 @@
       "actual": {
         "route": "report",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "build_report"
+        "view": "none",
+        "action": "build_report",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
@@ -692,11 +800,15 @@
       "actual": {
         "route": "report",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "build_report"
+        "view": "none",
+        "action": "build_report",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
@@ -714,17 +826,21 @@
       "actual": {
         "route": "report",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "list_reports"
+        "view": "none",
+        "action": "list_reports",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.0
+      "elapsed_ms": 0.01
     },
     {
       "id": "R04",
@@ -736,17 +852,21 @@
       "actual": {
         "route": "report",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "build_report"
+        "view": "none",
+        "action": "build_report",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.0
+      "elapsed_ms": 0.01
     },
     {
       "id": "F01",
@@ -762,17 +882,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 0.2,
         "ask_back": "어떤 분석 결과를 볼까요? 요약, 레플리카 비교, 타임라인 중에서 알려 주세요.",
-        "view": "summary",
-        "action": null
+        "view": "none",
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": true,
       "route_correct": true,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "F02",
@@ -787,17 +911,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 0.2,
         "ask_back": "어떤 분석 결과를 볼까요? 요약, 레플리카 비교, 타임라인 중에서 알려 주세요.",
-        "view": "summary",
-        "action": null
+        "view": "none",
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": true,
       "route_correct": true,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "F03",
@@ -810,17 +938,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
         "view": "between",
-        "action": null
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
       "exact_match": true,
       "answered_correctly": true,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "F04",
@@ -835,17 +967,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 0.2,
         "ask_back": "어떤 분석 결과를 볼까요? 요약, 레플리카 비교, 타임라인 중에서 알려 주세요.",
-        "view": "summary",
-        "action": null
+        "view": "none",
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": true,
       "route_correct": false,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "F05",
@@ -860,11 +996,15 @@
       "actual": {
         "route": "ioc",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "lookup_iocs"
+        "view": "none",
+        "action": "lookup_iocs",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": true,
@@ -885,17 +1025,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 0.2,
         "ask_back": "어떤 분석 결과를 볼까요? 요약, 레플리카 비교, 타임라인 중에서 알려 주세요.",
-        "view": "summary",
-        "action": null
+        "view": "none",
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": true,
       "route_correct": false,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "N02",
@@ -911,19 +1055,23 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {
-          "run": "14101d46"
-        },
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
         "view": "summary",
-        "action": null
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {
+          "run": "14101d46"
+        }
       },
       "ask_back": false,
       "route_correct": true,
-      "exact_match": false,
-      "answered_correctly": false,
-      "elapsed_ms": 0.02
+      "exact_match": true,
+      "answered_correctly": true,
+      "elapsed_ms": 0.03
     },
     {
       "id": "V01",
@@ -936,17 +1084,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 0.2,
         "ask_back": "어떤 분석 결과를 볼까요? 요약, 레플리카 비교, 타임라인 중에서 알려 주세요.",
-        "view": "summary",
-        "action": null
+        "view": "none",
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": true,
       "route_correct": true,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "V02",
@@ -959,11 +1111,15 @@
       "actual": {
         "route": "server",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
-        "view": "summary",
-        "action": "list_dumps"
+        "view": "none",
+        "action": "list_dumps",
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": false,
@@ -981,17 +1137,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 0.2,
         "ask_back": "어떤 분석 결과를 볼까요? 요약, 레플리카 비교, 타임라인 중에서 알려 주세요.",
-        "view": "summary",
-        "action": null
+        "view": "none",
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": true,
       "route_correct": false,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "X02",
@@ -1003,17 +1163,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 0.2,
         "ask_back": "어떤 분석 결과를 볼까요? 요약, 레플리카 비교, 타임라인 중에서 알려 주세요.",
-        "view": "summary",
-        "action": null
+        "view": "none",
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": true,
       "route_correct": false,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "X03",
@@ -1025,17 +1189,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 0.2,
         "ask_back": "어떤 분석 결과를 볼까요? 요약, 레플리카 비교, 타임라인 중에서 알려 주세요.",
-        "view": "summary",
-        "action": null
+        "view": "none",
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": true,
       "route_correct": false,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "G01",
@@ -1047,17 +1215,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
         "view": "drift",
-        "action": null
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": false,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "id": "G02",
@@ -1069,17 +1241,21 @@
       "actual": {
         "route": "query",
         "mode": "fixed",
-        "target": {},
+        "filters": {},
         "confidence": 1.0,
         "ask_back": null,
         "view": "diff",
-        "action": null
+        "action": null,
+        "understood": "",
+        "scope": "project",
+        "refs": [],
+        "mentions": {}
       },
       "ask_back": false,
       "route_correct": false,
       "exact_match": false,
       "answered_correctly": false,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     }
   ]
 }

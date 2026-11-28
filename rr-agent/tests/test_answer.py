@@ -60,7 +60,7 @@ class FakeModel:
 
 
 def route(**value):
-    base = {"route": "query", "mode": "fixed", "target": {}, "confidence": 0.9, "ask_back": None,
+    base = {"route": "query", "mode": "fixed", "filters": {}, "confidence": 0.9, "ask_back": None,
             "view": "summary", "action": None}
     base.update(value)
     return json.dumps(base)
@@ -116,14 +116,34 @@ class AnswerNodeTests(unittest.TestCase):
         self.assertIn("host_pid: 1624", result["message"])
 
     def test_unknown_case_error_names_the_case_and_next_step(self):
-        service = FakeService()
+        # A dump that disappears after matching still gets the named error.
+        service = FakeService(cases=[{"case_id": "manual", "available": True}])
         service.errors["check_case"] = "[Errno 2] No such file or directory: '[LOCAL_PATH]/manual'"
-        agent = self.agent([route(route="analyze", action="start_analysis", target={"case": "manual"})], service)
+        agent = self.agent([route(route="analyze", view="none", action="start_analysis", mentions={"case": "manual"})], service)
         result = agent.handle("그럼 manual 이거 분석 좀 해보자")
         self.assertEqual(result["status"], "error")
         self.assertIn("'manual' 덤프를 찾을 수 없습니다", result["message"])
         self.assertIn("덤프 목록", result["message"])
         self.assertNotIn("조회 실패", result["message"])
+
+    def test_typed_name_is_matched_to_the_real_dump_and_said_so(self):
+        agent = self.agent([route(route="analyze", view="none", action="start_analysis", mentions={"case": "manual"})])
+        result = agent.handle("manual 이거 분석")
+        self.assertEqual(result["status"], "approval_required")
+        self.assertIn(("check_case", {"case_id": "drive-t1190-manual-20261126"}), self.service.calls)
+        self.assertIn("'manual' → drive-t1190-manual-20261126", result["message"])
+
+    def test_unmatched_or_ambiguous_name_asks_with_real_names_before_any_tool(self):
+        for said, expected in (("blue", "찾지 못했습니다"), ("drive", "여러 개입니다")):
+            with self.subTest(said=said):
+                agent = self.agent([route(route="analyze", view="none", action="start_analysis", mentions={"case": said})])
+                result = agent.handle(f"{said} 분석해")
+                self.assertEqual(result["status"], "clarification")
+                self.assertIn(expected, result["message"])
+                self.assertIn("drive-t1190-20261126", result["message"])
+                self.assertIn("drive-t1190-manual-20261126", result["message"])
+                self.assertNotIn("check_case", [name for name, _ in self.service.calls])
+                self.assertIn("되물은 말", __import__("agent.memo").memo.build(agent.state))
 
     def test_query_error_keeps_absence_caveat(self):
         service = FakeService()
