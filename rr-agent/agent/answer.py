@@ -105,7 +105,7 @@ _RULES = (
      lambda c: "내부 도구 서버(MCP)와 통신하지 못했습니다. rr-agent를 다시 시작해 주세요."),
     (r"reportlab",
      lambda c: "PDF를 만들 라이브러리(reportlab)가 없습니다. HTML 보고서로 요청하거나 reportlab을 설치해 주세요."),
-    (r"Unexpected router fields|Invalid routing choice|Action is outside selected route|CodeAct is only valid|Invalid confidence|Invalid target|Invalid clarification",
+    (r"Unexpected router fields|Invalid routing choice|Action is outside selected route|CodeAct is only valid|Invalid confidence|Invalid target|Invalid clarification|Invalid scope|Invalid refs|Invalid mentions|Invalid understanding",
      lambda c: "질문을 어느 칸으로 보낼지 정하지 못했습니다. 무엇을 할지 조금 더 구체적으로 말씀해 주세요."),
 )
 

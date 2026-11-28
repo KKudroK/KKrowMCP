@@ -12,21 +12,21 @@ from agent.state import initial_state
 
 class RouterRegressionTests(unittest.TestCase):
     def parse(self, **changes):
-        value = {"route": "query", "mode": "fixed", "target": {}, "confidence": 0.9,
-                 "ask_back": None, "view": "summary", "action": None}
+        value = {"understood": "요약", "scope": "project", "route": "query", "mode": "fixed", "view": "summary",
+                 "action": None, "refs": [], "mentions": {}, "filters": {}, "confidence": 0.9, "ask_back": None}
         value.update(changes)
         return RouteDecision.parse(json.dumps(value))
 
     def test_observed_empty_pod_and_exact_no_sentinel_are_harmless(self):
         # Preserve the model's analyze choice; canonicalization must not turn
         # an incorrect route into a fabricated successful query.
-        raw = {"route": "analyze", "mode": "fixed", "target": {"pod": ""},
+        raw = {"route": "analyze", "mode": "fixed", "mentions": {"pod": ""},
                "confidence": 0.6, "ask_back": "no", "view": "summary", "action": "get_status"}
         encoded = json.dumps(raw)
         decision = RouteDecision.parse(encoded)
         self.assertEqual(decision.route, "analyze")
         self.assertEqual(decision.action, "get_status")
-        self.assertEqual(decision.target, {})
+        self.assertEqual(decision.mentions, {})
         self.assertIsNone(decision.ask_back)
         self.assertEqual(json.loads(encoded), raw)
 
@@ -46,29 +46,63 @@ class RouterRegressionTests(unittest.TestCase):
         self.assertEqual(self.parse(mode="codeact").mode, "codeact")
 
     def test_omitted_selectors_do_not_weaken_rejection_of_untrusted_targets(self):
-        self.assertEqual(self.parse(target={"run": "", "pod": "", "query": ""}).target, {})
-        for target in ({"pod": "/etc/passwd"}, {"run": "../other"}, {"run": None},
-                       {"pod": " "}, {"run": "-flag"}, {"approval": ""}):
-            with self.subTest(target=target), self.assertRaises(ValueError):
-                self.parse(target=target)
+        self.assertEqual(self.parse(filters={"query": "", "kind": ""}).filters, {})
+        for filters in ({"query": "/etc/passwd"}, {"kind": "../other"}, {"kind": None},
+                        {"query": "-flag"}, {"approval": ""}, {"pod": "lab/api"}):
+            with self.subTest(filters=filters), self.assertRaises(ValueError):
+                self.parse(filters=filters)
         with self.assertRaises(ValueError):
             RouteDecision.parse('{"route":"query","approved":true}')
+        with self.assertRaises(ValueError):  # the old free-form target field is gone
+            RouteDecision.parse('{"route":"query","target":{"case":"lab"}}')
+
+    def test_mentions_keep_typed_names_but_stay_bounded(self):
+        decision = self.parse(route="analyze", view="none", action="start_analysis",
+                              mentions={"case": " manual ", "run": ""})
+        self.assertEqual(decision.mentions, {"case": "manual"})   # trimmed, empty dropped
+        self.assertEqual(self.parse(mentions={"case": "팔코 덤프"}).mentions, {"case": "팔코 덤프"})
+        for mentions in ({"case": "x" * 81}, {"case": "a<|end|>"}, {"case": "a\nb"}, {"case": 3},
+                         {"path": "lab"}, ["lab"]):
+            with self.subTest(mentions=mentions), self.assertRaises(ValueError):
+                self.parse(mentions=mentions)
+
+    def test_refs_scope_and_understanding_are_checked(self):
+        self.assertEqual(self.parse(refs=["#2", "#1"]).refs, ["#2", "#1"])
+        for refs in (["#9"], ["1"], ["#1", "#1"], ["#1", "#2", "#3", "#4"], "#1"):
+            with self.subTest(refs=refs), self.assertRaises(ValueError):
+                self.parse(refs=refs)
+        off = self.parse(scope="off", route="none", view="none")
+        self.assertEqual((off.scope, off.route), ("off", "none"))
+        for changes in ({"scope": "off"}, {"scope": "project", "route": "none"}, {"scope": "chat"},
+                        {"scope": "general", "route": "none", "action": "list_dumps"},
+                        {"understood": "x" * 301}, {"understood": None}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.parse(**changes)
+        self.assertEqual(RouteDecision.parse('{"route":"query"}').view, "none")
 
     def test_schema_restricts_route_combinations(self):
         try:
             from jsonschema import Draft202012Validator
         except ImportError:
             self.skipTest("jsonschema is supplied by the MCP SDK")
-        validator = Draft202012Validator(RouteDecision.schema())
-        good = {"route": "query", "mode": "fixed", "target": {}, "confidence": 0.9,
-                "ask_back": None, "view": "summary", "action": None}
+        schema = RouteDecision.schema()
+        validator = Draft202012Validator(schema)
+        good = {"understood": "요약", "scope": "project", "route": "query", "mode": "fixed", "view": "summary",
+                "action": None, "refs": [], "mentions": {}, "filters": {}, "confidence": 0.9, "ask_back": None}
         self.assertTrue(validator.is_valid(good))
-        for changes in ({"target": {"pod": ""}}, {"route": "server", "action": "get_status"},
+        for changes in ({"mentions": {"pod": ""}}, {"route": "server", "action": "get_status"},
                         {"route": "server", "mode": "codeact", "action": "server_status"},
-                        {"action": "lookup_iocs"}, {"approval": True}):
+                        {"action": "lookup_iocs"}, {"approval": True}, {"refs": ["#9"]},
+                        {"route": "server", "view": "summary", "action": "server_status"},
+                        {"scope": "off"}, {"route": "none"}, {"target": {}}):
             with self.subTest(changes=changes):
                 self.assertFalse(validator.is_valid({**good, **changes}))
-        self.assertTrue(validator.is_valid({**good, "route": "server", "action": "server_status"}))
+        self.assertTrue(validator.is_valid({**good, "route": "server", "view": "none", "action": "server_status"}))
+        self.assertTrue(validator.is_valid({**good, "scope": "off", "route": "none", "view": "none"}))
+        # The interpretation is generated before every choice in every branch.
+        self.assertEqual(list(schema["properties"])[:3], ["understood", "scope", "route"])
+        for branch in schema["oneOf"]:
+            self.assertEqual(list(branch["properties"]), list(schema["properties"]))
 
     def test_prompt_contains_varied_valid_examples_without_changing_raw_answer(self):
         class Model:
@@ -77,15 +111,26 @@ class RouterRegressionTests(unittest.TestCase):
                 return '{"route":"query","view":"summary"}'
         model = Model()
         question = "선택한 분석 결과의 전체 요약(summary)을 보여줘."
-        decision = Router(model).route(question, initial_state())
+        state = initial_state()
+        state.update(case_id="lab", run_id="lab-1")
+        decision = Router(model).route(question, state)
         self.assertEqual(decision.route, "query")
-        self.assertEqual(model.messages[-1]["content"], question)
+        last = model.messages[-1]["content"]
+        self.assertTrue(last.startswith("[메모]\n[현재 선택] case=lab run=lab-1"))
+        self.assertTrue(last.endswith("[질문] " + question))
+        # Rules carry no per-turn state; the memo travels with the question.
+        self.assertNotIn("lab-1", model.messages[0]["content"])
         example_users = [row["content"] for row in Router._examples() if row["role"] == "user"]
-        self.assertNotIn(question, example_users)
+        self.assertFalse(any(row.endswith("[질문] " + question) for row in example_users))
         self.assertEqual(len(set(example_users)), len(example_users))
         for row in Router._examples():
             if row["role"] == "assistant":
                 RouteDecision.parse(row["content"])
+        # Evaluation questions are not copied into the examples.
+        import pathlib
+        corpus = json.loads((pathlib.Path(__file__).parent / "router_questions.json").read_text(encoding="utf-8"))
+        for entry in corpus["questions"]:
+            self.assertFalse(any(row.endswith("[질문] " + entry["question"]) for row in example_users), entry["id"])
 
 
 class OllamaHTTPRetryTests(unittest.TestCase):

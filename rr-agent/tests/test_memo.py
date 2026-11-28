@@ -1,0 +1,235 @@
+"""Context memo and the resolve step: code between the router and the cells."""
+import json
+import unittest
+from types import SimpleNamespace
+
+from agent import InvestigationAgent
+from agent import memo
+from agent.presentation import render_result
+from agent.resolve import match
+from agent.state import initial_state
+
+E1 = "E-0123456789abcdef"
+DRIFT = {"id": E1, "view": "drift", "truncated": False, "data": [
+    {"drift_id": "drift:44", "comm": "networkd-dispat", "pod_namespace": "lab", "pod_name": "report-api"},
+    {"drift_id": "drift:51", "comm": "python3", "pod_namespace": "lab", "pod_name": "billing"}]}
+PODS = {"id": "E-1111111111111111", "view": "pods", "truncated": False, "data": [
+    {"pod_namespace": "lab", "pod_name": "report-api"}, {"pod_namespace": "lab", "pod_name": "billing"}]}
+
+
+class Service:
+    def __init__(self):
+        self.calls = []
+        self.config = SimpleNamespace(
+            model=SimpleNamespace(name="gpt-oss:20b", host="http://127.0.0.1:11434", temperature=0,
+                                  num_ctx=8192, confidence_threshold=0.6),
+            limits=SimpleNamespace(approval_ttl_s=300),
+            sandbox=SimpleNamespace(image="rr-codeact-runner:1", timeout_s=60, max_calls=30,
+                                    max_iterations=8, output_bytes=4096))
+        self.cases = [{"case_id": "k3s-falco", "available": True}, {"case_id": "worker-a", "available": True}]
+
+    def call(self, name, args):
+        self.calls.append((name, args))
+        if name == "list_dumps":
+            return {"status": "ok", "cases": self.cases}
+        if name == "list_runs":
+            return {"status": "ok", "runs": [{"run_id": "14101d46-27ba-4ce4-94af-743d767e8bdc", "case_id": "k3s-falco",
+                                              "status": "complete"},
+                                             {"run_id": "w1-final", "case_id": "worker-a", "status": "complete"}]}
+        if name == "get_result":
+            return {"status": "ok", "evidence": PODS if args.get("view") == "pods" else DRIFT}
+        if name == "extract_iocs":
+            return {"status": "ok", "items": [{"type": "ipv4", "value": "203.0.113.7"},
+                                              {"type": "ipv4", "value": "198.51.100.9"}]}
+        if name == "lookup_iocs":
+            return {"status": "approval_required", "approval": {"id": "i", "action": name, "details": args}}
+        if name == "check_case":
+            return {"status": "ok", "case_id": args["case_id"], "check": {}}
+        if name == "start_analysis":
+            return {"status": "approval_required", "approval": {"id": "a", "action": name, "details": args}}
+        return {"status": "ok"}
+
+    def approve(self, approval_id, approved):
+        return {"status": "started", "run_id": "k3s-falco-2"} if approved else {"status": "denied"}
+
+
+class Model:
+    """Router answers first; any later call (answer node) gets an unusable reply."""
+    def __init__(self, *routes):
+        self.routes = list(routes)
+        self.messages = []
+
+    def chat(self, messages, schema=None):
+        self.messages.append(messages)
+        if schema is not None:
+            return self.routes.pop(0)
+        return "답변을 만들지 못했습니다"
+
+
+def decision(**value):
+    base = {"understood": "", "scope": "project", "route": "query", "mode": "fixed", "view": "drift", "action": None,
+            "refs": [], "mentions": {}, "filters": {}, "confidence": 0.9, "ask_back": None}
+    base.update(value)
+    return json.dumps(base, ensure_ascii=False)
+
+
+class MemoTests(unittest.TestCase):
+    def test_items_follow_screen_numbers(self):
+        result = {"status": "ok", "runs": [{"run_id": "a-1", "status": "complete"}, {"run_id": "/bad", "status": "x"},
+                                           {"run_id": "a-3", "status": "failed"}]}
+        text = render_result(result)
+        items = memo.screen_items(result)
+        self.assertIn("1. a-1: 완료", text)
+        self.assertIn("3. a-3: 실패", text)
+        self.assertEqual([i["ref"] for i in items], ["#1", "#2", "#3"])
+        self.assertEqual(items[2]["target"], {"run": "a-3"})
+        self.assertEqual(items[1]["target"], {})  # shown as unknown, never selectable
+
+    def test_model_written_answer_orders_items_by_appearance(self):
+        result = {"status": "ok", "evidence": DRIFT}
+        items = memo.screen_items(result, "drift:51 python3 프로세스와 drift:44가 보입니다", "model")
+        self.assertEqual([i["label"].split()[0] for i in items], ["drift:51", "drift:44"])
+        self.assertEqual(items[0]["ref"], "#1")
+        self.assertEqual(items[0]["target"], {"evidence_id": E1, "pod": "lab/billing"})
+
+    def test_memo_is_bounded_and_drops_old_questions_first(self):
+        state = initial_state()
+        state.update(case_id="k3s-falco", run_id="r1")
+        state["memo"]["last"] = {"question": "변조 보여 줘", "route": "query", "mode": "fixed", "view": "drift",
+                                 "action": None, "status": "ok"}
+        state["memo"]["items"] = memo.screen_items({"evidence": DRIFT})
+        state["memo"]["history"] = ["가" * 200] * 4
+        state["catalog"] = {"cases": ["c" * 40] * 10, "runs": [], "pods": {}}
+        text = memo.build(state)
+        self.assertLessEqual(len(text.encode("utf-8")), memo.MEMO_BUDGET)
+        self.assertIn("[현재 선택] case=k3s-falco run=r1", text)
+        self.assertIn("#1 변조 흔적 drift:44 comm=networkd-dispat pod=lab/report-api [" + E1 + "]", text)
+        self.assertIn("[되물은 말] 없음", text)
+        self.assertNotIn("[이전 질문]", text)  # lowest priority, dropped for the budget
+
+    def test_clarification_keeps_the_last_screen_and_records_the_question(self):
+        state = initial_state()
+        state["memo"]["items"] = memo.screen_items({"evidence": DRIFT})
+        d = SimpleNamespace(route="analyze", mode="fixed", view="none", action="start_analysis")
+        memo.update(state, "분석해", d, {"status": "clarification"}, "어느 덤프를 분석할까요?", "cell")
+        self.assertEqual(len(state["memo"]["items"]), 2)
+        self.assertEqual(state["memo"]["asked"]["action"], "start_analysis")
+        self.assertIn("하려던 일: analyze/start_analysis", memo.build(state))
+        memo.update(state, "디스크", SimpleNamespace(route="server", mode="fixed", view="none", action="server_status"),
+                    {"status": "ok", "disk": {}}, "디스크", "fixed")
+        self.assertEqual(state["memo"]["items"], [])
+        self.assertIsNone(state["memo"]["asked"])
+        self.assertEqual(state["memo"]["history"], ["분석해"])
+
+
+class MatchTests(unittest.TestCase):
+    def test_match_order_and_ambiguity(self):
+        names = ["drive-t1190-20261126", "drive-t1190-manual-20261126", "k3s-falco"]
+        self.assertEqual(match("k3s-falco", names)[0], "k3s-falco")
+        self.assertEqual(match("K3S_FALCO", names)[0], "k3s-falco")
+        self.assertEqual(match("manual", names)[0], "drive-t1190-manual-20261126")
+        self.assertEqual(match("drive", names), (None, names[:2]))
+        self.assertEqual(match("k3", names), (None, ["k3s-falco"]))  # too short to pick by prefix
+        self.assertEqual(match("blue", names), (None, []))
+        self.assertEqual(match("14101d46", ["14101d46-27ba-4ce4", "w1-final"])[0], "14101d46-27ba-4ce4")
+
+
+class ResolveTests(unittest.TestCase):
+    def agent(self, *routes):
+        self.service = Service()
+        self.model = Model(*routes)
+        return InvestigationAgent(self.service, model_client=self.model)
+
+    def tools(self):
+        return [name for name, _ in self.service.calls if name not in ("list_dumps", "list_runs")]
+
+    def test_off_topic_and_general_use_no_tool_and_no_answer_model(self):
+        agent = self.agent(decision(scope="off", route="none", view="none"),
+                           decision(scope="general", route="none", view="none"))
+        off = agent.handle("점심 뭐 먹지?")
+        self.assertIn("덤프 분석과 분석 서버 관리만", off["message"])
+        general = agent.handle("memfd가 뭐야?")
+        self.assertIn("일반 개념 설명은 지원하지 않습니다", general["message"])
+        self.assertEqual(self.tools(), [])
+        self.assertEqual(len(self.model.messages), 2)  # router only, no answer-writing call
+
+    def test_symbols_only_input_never_reaches_the_router(self):
+        agent = self.agent()
+        result = agent.handle(";'")
+        self.assertEqual(result["status"], "clarification")
+        self.assertEqual(self.model.messages, [])
+
+    def test_ref_points_at_the_previous_screen_item(self):
+        agent = self.agent(decision(view="drift"),
+                           decision(mode="codeact", view="none", refs=["#2"], understood="#2 python3가 한 일"))
+        agent.handle("/use w1-final")
+        agent.handle("변조 흔적 보여 줘")
+        agent.offline = True  # stop at the CodeAct cell; resolve has already run
+        agent.handle("두 번째 거 왜 그런지 파 봐")
+        self.assertEqual(agent.state["focus"]["pod"], "lab/billing")
+        self.assertEqual(agent.targets["evidence_ids"], [E1])
+        self.assertEqual(agent.targets["items"][0]["label"].split()[0], "drift:51")
+        router_calls = [m for m in self.model.messages if m[-1]["content"].startswith("[메모]")]
+        second = router_calls[1][-1]["content"]
+        self.assertIn("#2 변조 흔적 drift:51 comm=python3 pod=lab/billing", second)
+        self.assertIn("[직전 질문] 변조 흔적 보여 줘", second)
+        self.assertTrue(second.endswith("[질문] 두 번째 거 왜 그런지 파 봐"))
+
+    def test_missing_ref_asks_back(self):
+        agent = self.agent(decision(refs=["#3"]))
+        agent.handle("/use w1-final")
+        result = agent.handle("세 번째 거")
+        self.assertEqual(result["status"], "clarification")
+        self.assertIn("#3 항목이 없습니다", result["message"])
+        self.assertEqual(self.tools(), [])
+
+    def test_run_prefix_selects_the_run_and_its_case(self):
+        agent = self.agent(decision(view="summary", mentions={"run": "14101d46"}))
+        result = agent.handle("run 14101d46 요약")
+        self.assertEqual(agent.state["run_id"], "14101d46-27ba-4ce4-94af-743d767e8bdc")
+        self.assertEqual(agent.state["case_id"], "k3s-falco")
+        self.assertIn("이름 확인: '14101d46' → 14101d46-27ba-4ce4-94af-743d767e8bdc", result["message"])
+
+    def test_pod_name_is_matched_against_the_runs_pods(self):
+        agent = self.agent(decision(view="between", mentions={"pod": "billing"}))
+        agent.handle("/use w1-final")
+        agent.handle("billing 통신 보여 줘")
+        self.assertEqual(agent.state["focus"]["pod"], "lab/billing")
+        self.assertEqual(self.service.calls[-1], ("get_result", {"run_id": "w1-final", "view": "between", "limit": 30,
+                                                                 "offset": 0, "pod": "lab/billing"}))
+
+    def test_unknown_name_refreshes_the_list_once_then_asks(self):
+        agent = self.agent(decision(route="analyze", view="none", action="start_analysis", mentions={"case": "testbed"}))
+        result = agent.handle("testbed 분석해")
+        self.assertEqual(result["status"], "clarification")
+        self.assertIn("k3s-falco, worker-a", result["message"])
+        self.assertEqual([n for n, _ in self.service.calls].count("list_dumps"), 2)
+        self.assertEqual(self.tools(), [])
+
+    def test_view_none_query_goes_to_codeact(self):
+        agent = self.agent(decision(view="none"))
+        agent.offline = True
+        agent.handle("/use w1-final")
+        self.assertEqual(agent.handle("제일 위험한 게 뭐야?")["status"], "unavailable")  # the offline CodeAct reply
+
+    def test_pointed_ioc_limits_the_external_lookup(self):
+        agent = self.agent(decision(route="ioc", view="none", action="extract_iocs"),
+                           decision(route="ioc", view="none", action="lookup_iocs", refs=["#1"]))
+        agent.handle("/use w1-final")
+        agent.handle("공개 IP 뽑아 줘 (ioc)")
+        result = agent.handle("아까 그 IP 평판 조회해 봐")
+        self.assertEqual(result["status"], "approval_required")
+        sent = [args for name, args in self.service.calls if name == "lookup_iocs"][-1]
+        self.assertEqual([i["value"] for i in sent["items"]], ["203.0.113.7"])
+
+    def test_approval_answer_does_not_repeat_the_question_in_history(self):
+        agent = self.agent(decision(route="analyze", view="none", action="start_analysis", mentions={"case": "k3s-falco"}))
+        agent.handle("k3s-falco 분석해")
+        agent.resume_approval(True)
+        self.assertEqual(agent.state["memo"]["history"], [])
+        self.assertEqual(agent.state["memo"]["last"]["question"], "k3s-falco 분석해")
+        self.assertIn("k3s-falco-2", [row["run_id"] for row in agent.state["catalog"]["runs"]])
+
+
+if __name__ == "__main__":
+    unittest.main()

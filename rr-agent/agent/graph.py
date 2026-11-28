@@ -6,11 +6,16 @@ import uuid
 from typing import TypedDict
 from dataclasses import asdict
 
+from . import memo
 from .answer import AnswerNode
-from .router import ModelError, OllamaClient, RouteDecision, Router, bounded_text, safe_model_data, safe_text
+from .resolve import resolve
+from .router import ModelError, OllamaClient, RouteDecision, Router, check_selection, safe_model_data, safe_text
 from .state import AgentState, initial_state
 
 _REFERENCE = re.compile(r"(?<![A-Za-z0-9])(?:[DCS]-[A-Za-z0-9_-]+|E-[a-f0-9]{16})(?![A-Za-z0-9])")
+# At least one letter or digit (Latin, Hangul syllable or jamo); otherwise
+# there is nothing for the router to read.
+_CONTENT = re.compile(r"[0-9A-Za-z\u3131-\u318E\uAC00-\uD7A3]")
 
 
 class _GraphState(TypedDict, total=False):
@@ -32,6 +37,8 @@ class InvestigationAgent:
         self._graph_pending = False
         self.active_runs = set()
         self._sources = {}
+        self._decision = None  # this turn's router decision, for the memo
+        self.targets = {}      # this turn's resolved #refs and IOC values
 
     def _build_graph(self):
         try:
@@ -91,6 +98,12 @@ class InvestigationAgent:
         question = question.strip()
         self.state["question"] = question
         self.state["route"] = None  # set again by the router; stale routes must not label errors
+        self._decision = None
+        self.targets = {}
+        if not question.startswith("/") and not _CONTENT.search(question):
+            # Punctuation or symbols only: ask without calling the model.
+            return self._finish(question, {"status": "clarification",
+                                           "message": "질문을 알아보지 못했습니다. 무엇을 할지 글로 적어 주세요."})
         try:
             command = self._command(question)
             if command is not None:
@@ -103,7 +116,7 @@ class InvestigationAgent:
                 self._graph_pending = "__interrupt__" in snapshot
             if result.get("status") == "approval_required":
                 self.state["pending"] = result["approval"]
-                return self._answered(question, result)
+                return self._remember(question, self._answered(question, result))
             return self._finish(question, result)
         except ModelError as exc:
             return self._finish(question, {"status": "error", "error": safe_text(str(exc)), "error_code": exc.code})
@@ -126,7 +139,8 @@ class InvestigationAgent:
             result = self.service.approve(pending["id"], approved)
         self.state["pending"] = None
         self._graph_pending = False
-        return self._finish(self.state["question"], result)
+        self.targets = {}  # the name note was already shown with the approval prompt
+        return self._finish(self.state["question"], result, same_turn=True)
 
     def _command(self, question):
         if not question.startswith("/"):
@@ -140,16 +154,18 @@ class InvestigationAgent:
             return {"status": "ok", "message": "대화의 선택과 근거를 초기화했습니다."}
         if command in ("/use", "/case", "/pod"):
             key = {"/use": "run", "/case": "case", "/pod": "pod"}[command]
-            RouteDecision.parse(json.dumps({"route": "query", "target": {key: value}}))
+            check_selection(key, value)
             if command == "/use":
                 self.state["run_id"] = value
                 self.state["focus"] = {}
                 self.state["evidence"] = []
+                memo.reset_screen(self.state)
             elif command == "/case":
                 self.state["case_id"] = value
                 self.state["run_id"] = None
                 self.state["focus"] = {}
                 self.state["evidence"] = []
+                memo.reset_screen(self.state)
             else:
                 self.state["focus"]["pod"] = value
             return {"status": "ok", "message": f"{key} 선택: {value}"}
@@ -160,29 +176,21 @@ class InvestigationAgent:
         return result if result is not None else self._execute_cell(decision)
 
     def _prepare(self, question):
+        if not self.offline:
+            memo.load_catalog(self)  # once per session; real names for the memo
         decision = self.router.route(question, self.state)
         self.state["route"] = decision.route
+        self._decision = decision
+        if decision.scope != "project":
+            return resolve(self, decision)
         if decision.confidence < self.service.config.model.confidence_threshold or decision.ask_back:
             return decision, {"status": "clarification", "message": decision.ask_back or "어떤 대상과 결과를 볼까요?"}
         if decision.route == "ioc" and not re.search(r"평판|reputation|ioc|외부.*조회|lookup", question, re.I):
             return decision, {"status": "clarification", "message": "외부 평판 조회를 원하시는지 명시해 주세요. 전송할 지표는 승인 전에 보여드립니다."}
         if decision.route == "report" and not re.search(r"보고서|리포트|\breport\b(?!-api)|pdf|html", question, re.I):
             return decision, {"status": "clarification", "message": "보고서 생성이 필요하면 PDF 또는 HTML 보고서를 요청해 주세요."}
-        if decision.target.get("case"):
-            new_case = decision.target["case"]
-            if self.state["case_id"] != new_case:
-                self.state["run_id"] = None
-                self.state["focus"] = {}
-                self.state["evidence"] = []
-            self.state["case_id"] = new_case
-        if decision.target.get("run"):
-            if self.state["run_id"] != decision.target["run"]:
-                self.state["focus"] = {}
-                self.state["evidence"] = []
-            self.state["run_id"] = decision.target["run"]
-        if decision.target.get("pod"):
-            self.state["focus"]["pod"] = decision.target["pod"]
-        return decision, None
+        # Names and #refs are decided here, by code, against real lists.
+        return resolve(self, decision)
 
     def _execute_cell(self, decision):
         from .cells import analyze, ioc, query_codeact, query_fixed, report, server
@@ -288,7 +296,7 @@ class InvestigationAgent:
         message, source = self.answer.compose(question, result)
         return dict(result, message=message, answer_node=source)
 
-    def _finish(self, question, result):
+    def _finish(self, question, result, same_turn=False):
         if result.get("status") == "existing_run" and isinstance(result.get("run"), dict):
             result = dict(result, run_id=result["run"].get("run_id"))
         if result.get("run_id") and result.get("status") not in ("error", "denied", "cancelled"):
@@ -299,20 +307,18 @@ class InvestigationAgent:
         # results already passed it and keep their text.
         if not result.get("answer_node"):
             result = self._answered(question, result)
+        return self._remember(question, result, same_turn)
+
+    def _remember(self, question, result, same_turn=False):
         message = result["message"]
-        statuses = {"ok", "error", "clarification", "approval_required", "starting", "started", "running",
-                    "complete", "partial", "failed", "denied", "cancelled", "expired", "existing_run",
-                    "not_ready", "unavailable", "unverified", "limited", "timeout", "preview"}
-        digest = {"status": result.get("status") if result.get("status") in statuses else "unknown",
-                  "route": self.state["route"], "run": (self.state["run_id"] or "")[:80],
-                  "focus": {"pod": self.state["focus"].get("pod", "")[:120]},
-                  "evidence_ids": sorted(self._evidence_ids(result))[:4]}
-        # Tool payloads and model prose never become assistant-role history.
-        # Six pairs total under 8 KiB, independent of retrieved artifact size.
-        digest_text = json.dumps(digest, ensure_ascii=True, separators=(",", ":"))
-        self.state["turns"].extend(({"role": "user", "content": bounded_text(question, 640)},
-                                    {"role": "assistant", "content": digest_text}))
-        self.state["turns"] = self.state["turns"][-12:]
+        matched = (self.targets or {}).get("matched")
+        if matched and result.get("status") != "clarification":
+            message = "이름 확인: " + ", ".join(matched) + "\n" + message
+        # The router's next view of this turn: identity fields only, never
+        # tool payloads or model prose (see memo.py).
+        memo.note_result(self.state, result)
+        memo.update(self.state, question, self._decision, result, message, result.get("answer_node"),
+                    same_turn=same_turn)
         return dict(result, message=message)
 
     def warm_up(self):

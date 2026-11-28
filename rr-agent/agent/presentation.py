@@ -171,10 +171,10 @@ def render_ioc_items(items: list) -> str:
         return ("외부 조회에 쓸 공개 지표가 없습니다. 통신·세션 같은 결과를 먼저 조회하면 "
                 "그 안의 공개 IP·도메인·해시를 찾습니다.")
     lines = [f"관측된 공개 지표: {len(items)}개 (아직 외부로 보내지 않았습니다)"]
-    for item in items[:30]:
+    for number, item in enumerate(items[:30], 1):
         value, label = _ioc_value(item)
         refs = item.get("evidence_ids") if isinstance(item, dict) and isinstance(item.get("evidence_ids"), list) else []
-        lines.append(f"- {label}: {value}" + (f" (근거 {len(refs)}건)" if refs else ""))
+        lines.append(f"{number}. {label}: {value}" + (f" (근거 {len(refs)}건)" if refs else ""))
     if len(items) > 30:
         lines.append("나머지 항목은 생략했습니다.")
     lines.append("외부 평판까지 보려면 '평판 조회해 줘'라고 요청해 주세요. 보내기 전에 승인을 묻습니다.")
@@ -184,9 +184,9 @@ def render_ioc_items(items: list) -> str:
 def render_iocs(results: list) -> str:
     """External reputation results: the services' own numbers, not a local verdict."""
     lines = [f"외부 평판 조회 결과: {len(results)}건"]
-    for row in results[:30]:
+    for number, row in enumerate(results[:30], 1):
         if not isinstance(row, dict):
-            lines.append("- 항목 구성을 확인할 수 없습니다.")
+            lines.append(f"{number}. 항목 구성을 확인할 수 없습니다.")
             continue
         value, label = _ioc_value(row.get("item"))
         provider_key = row.get("provider")
@@ -217,7 +217,7 @@ def render_iocs(results: list) -> str:
             detail = "이 서비스에서 조회하지 않는 종류"
         else:
             detail = "조회 실패" + (f" (HTTP {row['http_status']})" if _count(row.get("http_status")) else "")
-        lines.append(f"- {value} ({label}) · {provider}: {detail}")
+        lines.append(f"{number}. {value} ({label}) · {provider}: {detail}")
     if len(results) > 30:
         lines.append("나머지 항목은 생략했습니다.")
     lines.append("※ 평판은 외부 서비스의 판정입니다. 이 분석에서 실행이나 침해를 입증하지 않습니다.")
@@ -295,16 +295,16 @@ def render_result(result: dict) -> str | None:
             if not cases:
                 return "조회된 덤프 목록이 비어 있습니다. 기존 분석 결과는 '분석 목록'으로 확인할 수 있습니다."
             lines = [f"등록된 덤프 입력: {len(cases)}건"]
-            for entry in cases[:20]:
+            for number, entry in enumerate(cases[:20], 1):
                 if not isinstance(entry, dict):
-                    lines.append("- 항목 구성을 확인할 수 없습니다.")
+                    lines.append(f"{number}. 항목 구성을 확인할 수 없습니다.")
                     continue
                 counts = []
                 for key, label in (("nodes", "노드"), ("pod_dumps", "Pod 덤프")):
                     if type(entry.get(key)) is int and entry[key] >= 0:
                         counts.append(f"{label} {entry[key]}개")
                 state = "등록됨 · 원본 입력 검사 전" if entry.get("available") is True else "입력 구성을 확인할 수 없음"
-                lines.append(f"- {_name(entry.get('case_id'))}: {state}" + (" · " + ", ".join(counts) if counts else ""))
+                lines.append(f"{number}. {_name(entry.get('case_id'))}: {state}" + (" · " + ", ".join(counts) if counts else ""))
             if len(cases) > 20:
                 lines.append("나머지 항목은 생략했습니다.")
             return "\n".join(lines)
@@ -313,8 +313,8 @@ def render_result(result: dict) -> str | None:
             if not rows:
                 return "조회된 분석 결과 목록이 비어 있습니다."
             lines = [f"분석 실행 목록: {len(rows)}건"]
-            lines.extend(f"- {_name(row.get('run_id'))}: {_status(row.get('status'))}" if isinstance(row, dict)
-                         else "- 항목 상태를 확인할 수 없습니다." for row in rows[:20])
+            lines.extend(f"{number}. {_name(row.get('run_id'))}: {_status(row.get('status'))}" if isinstance(row, dict)
+                         else f"{number}. 항목 상태를 확인할 수 없습니다." for number, row in enumerate(rows[:20], 1))
             if len(rows) > 20:
                 lines.append("나머지 항목은 생략했습니다.")
             lines.append("결과 선택: /use RUN_ID")
@@ -324,7 +324,8 @@ def render_result(result: dict) -> str | None:
             if not reports:
                 return "저장된 보고서가 없습니다."
             lines = [f"저장된 보고서: {len(reports)}건"]
-            lines.extend(f"- {_name(row.get('filename'))}" for row in reports[:20] if isinstance(row, dict))
+            shown = [row for row in reports[:20] if isinstance(row, dict)]
+            lines.extend(f"{number}. {_name(row.get('filename'))}" for number, row in enumerate(shown, 1))
             return "\n".join(lines)
         if result.get("report_id") and result.get("filename"):
             text = f"보고서를 생성했습니다: {_name(result['filename'])}"
