@@ -80,6 +80,7 @@ class OllamaClient:
         self.raw_harmony = config.name.split(":", 1)[0] == "gpt-oss"
         self.generate_url = host + "/api/generate"
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+        self.last_stats = None
         # Keep the model resident between questions; reloading 10+ GB from disk
         # on CPU servers costs minutes. -1 means "never unload" in Ollama.
         self.keep_alive = getattr(config, "keep_alive", -1)
@@ -171,6 +172,10 @@ class OllamaClient:
             body = json.loads(raw)
             if not isinstance(body, dict):
                 raise ModelError("Ollama response is not an object", code="invalid_response")
+            # Sizes and timings only (never content), for router evaluation.
+            self.last_stats = {key: body.get(key) for key in (
+                "prompt_eval_count", "prompt_eval_duration", "eval_count", "eval_duration", "total_duration")
+                if isinstance(body.get(key), int)}
             if "error" in body:
                 code, detail = self._error_detail(json.dumps(body).encode())
                 raise ModelError(detail, code=code)
