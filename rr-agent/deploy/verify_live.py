@@ -189,7 +189,7 @@ def main():
                 try:
                     if properties.get("route"):
                         decisions.append(asdict(RouteDecision.parse(call["response"])))
-                    elif properties.get("plan"):  # the query cell's screen choice
+                    elif properties.get("need"):  # the query cell's tool choice (need + screens)
                         plans.append(parse_plan(call["response"]))
                 except (KeyError, ValueError, TypeError):
                     pass
@@ -215,7 +215,7 @@ def main():
             stage("korean_fixed_query", lambda: ask("선택한 분석 결과의 전체 요약(summary)을 보여줘."),
                   lambda value: value["result"].get("status") == "ok" and bool(value["decisions"])
                   and value["decisions"][0]["route"] == "query" and bool(value["plans"])
-                  and value["plans"][0]["plan"] == "view")
+                  and value["plans"][0]["mode"] == "fixed")
 
             code = ("import json,os\nsummary=get_result(view='summary',limit=2)\npods=get_result(view='pods',limit=2)\n"
                     "print(json.dumps({'uid':os.getuid(),'run_id':run_id,'summary_status':summary.get('status'),"
@@ -239,8 +239,8 @@ def main():
             custom = stage("korean_codeact_question", lambda: ask(question),
                            lambda value: value["result"].get("status") == "ok" and bool(value["decisions"])
                            and value["decisions"][0]["route"] == "query" and bool(value["plans"])
-                           and value["plans"][0]["plan"] == "codeact")
-            if not custom or not any(p["plan"] == "codeact" for p in custom.get("plans", [])):
+                           and value["plans"][0]["mode"] == "codeact")
+            if not custom or not any(p["mode"] == "codeact" for p in custom.get("plans", [])):
                 # Keep router failure above. Independently exercise the actual
                 # model-driven CodeAct cell, explicitly labelled as a direct call.
                 def direct_codeact():

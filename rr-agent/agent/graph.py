@@ -39,6 +39,7 @@ class InvestigationAgent:
         self._sources = {}
         self._decision = None  # this turn's router decision, for the memo
         self.targets = {}      # this turn's resolved #refs and IOC values
+        self.query_plan = None  # this turn's result-analysis choice (need + screens)
 
     def _build_graph(self):
         try:
@@ -100,6 +101,7 @@ class InvestigationAgent:
         self.state["route"] = None  # set again by the router; stale routes must not label errors
         self._decision = None
         self.targets = {}
+        self.query_plan = None
         if not question.startswith("/") and not _CONTENT.search(question):
             # Punctuation or symbols only: ask without calling the model.
             return self._finish(question, {"status": "clarification",
@@ -194,7 +196,8 @@ class InvestigationAgent:
 
     def _execute_cell(self, decision):
         from .cells import analyze, ioc, query, report, server
-        # The query cell chooses its own screens (or CodeAct) from the manual.
+        # The query cell asks the model what the question needs (보기/분석)
+        # and which screens, continuing the router conversation.
         handler = {"server": server, "analyze": analyze, "ioc": ioc, "report": report,
                    "query": query}[decision.route]
         # The answer node turns every cell result into the analyst-facing text.

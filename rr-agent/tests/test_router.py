@@ -269,22 +269,41 @@ class RouterEvaluationTests(unittest.TestCase):
         self.assertFalse(m({"route": "query"}, {"scope": "off"}))
         self.assertFalse(m({"target": {"case": "manual"}}, {"mentions": {"case": "manual"}}))
 
-    def test_result_questions_are_scored_after_the_screen_picker(self):
+    def test_result_questions_are_scored_after_the_tool_choice(self):
+        routed = '{"understood":"변조 조회","scope":"project","route":"query","action":null,"refs":[],"mentions":{},"ask_back":null}'
+
         class Model:
             last_stats = None
 
+            def __init__(inner, *plans):
+                inner.plans, inner.calls = list(plans), []
+
             def chat(inner, messages, schema=None):
-                inner.last_stats = {"prompt_eval_count": 10, "total_duration": 2_000_000}
-                if "plan" in schema["properties"]:
-                    return '{"why":"변조","plan":"view","view":"drift","kind":null,"query":null,"section":null}'
-                return '{"understood":"변조 조회","scope":"project","route":"query","action":null,"refs":[],"mentions":{},"ask_back":null}'
-        corpus = {"questions": [{"id": "Q1", "question": "변조 있어?",
-                                 "expected": {"route": "query", "mode": "fixed", "view": "drift"}}]}
-        metrics, rows = self.ev.evaluate(Router(Model()), corpus, threshold=0.6)
-        self.assertEqual(metrics["answered_correctly"], 1)
-        self.assertEqual(rows[0]["plan"]["view"], "drift")
-        self.assertEqual(metrics["picker_calls"], 1)
+                inner.calls.append(messages)
+                inner.last_stats = {"prompt_eval_count": 10, "prompt_eval_duration": 1_000_000, "total_duration": 2_000_000}
+                return inner.plans.pop(0) if "need" in schema["properties"] else routed
+        corpus = {"questions": [
+            {"id": "Q1", "question": "변조 있어?", "expected": {"route": "query", "mode": "fixed", "view": "drift"}},
+            {"id": "M1", "question": "변조랑 세션 같이 보여 줘", "expected": {"route": "query", "mode": "fixed", "views": ["sessions", "drift"]}},
+            {"id": "V1", "question": "제일 위험한 게 뭐야?", "expected": {"route": "query", "mode": "codeact"}},
+            {"id": "V2", "question": "그거 왜 의심스러워?", "expected": {"route": "query", "mode": "codeact"}}]}
+        model = Model('{"need":"보기","screens":[{"view":"drift"}]}',
+                      '{"need":"보기","screens":[{"view":"drift"},{"view":"sessions"}]}',
+                      '{"need":"분석","screens":[{"view":"summary"},{"view":"drift"}]}',
+                      '{"need":"보기","screens":[{"view":"memory"}]}')
+        metrics, rows = self.ev.evaluate(Router(model), corpus, threshold=0.6)
+        self.assertEqual(metrics["answered_correctly"], 4)
+        self.assertEqual(rows[0]["plan"]["screens"], [{"view": "drift"}])
+        self.assertEqual(rows[1]["actual"]["view"], "none")  # two screens: no single view
+        self.assertEqual(rows[2]["actual"]["need"], "분석")
+        self.assertIn("plan_error", rows[3])                  # broken plan: scored as the CodeAct fallback
+        self.assertEqual(metrics["plan_errors"], 1)
+        self.assertEqual(metrics["picker_calls"], 4)
         self.assertEqual(rows[0]["ollama"]["prompt_eval_count"], 10)
+        # The tool choice continues the router call: its messages, its answer, then the request.
+        router_call, choice = model.calls[0], model.calls[1]
+        self.assertEqual(choice[:-1], [*router_call, {"role": "assistant", "content": routed}])
+        self.assertTrue(choice[-1]["content"].startswith("[도구 고르기]"))
 
     def test_corpus_ids_groups_and_offline_run(self):
         ids = [q["id"] for q in self.corpus["questions"]]
@@ -292,7 +311,7 @@ class RouterEvaluationTests(unittest.TestCase):
         metrics, rows = self.ev.evaluate(Router(offline=True), self.corpus, threshold=0.6)
         self.assertEqual(metrics["questions"], len(ids))
         self.assertEqual(sum(g["questions"] for g in metrics["by_group"].values()), len(ids))
-        self.assertTrue({"F", "N", "V", "X", "G"} <= set(metrics["by_group"]))
+        self.assertTrue({"F", "N", "V", "M", "X", "G"} <= set(metrics["by_group"]))
         self.assertEqual(metrics["errors"], 0)
 
 

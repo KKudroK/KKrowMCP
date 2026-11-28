@@ -81,6 +81,7 @@ python scripts/evaluate_router.py --config config.toml --offline
 - 승인 대기는 앱 메모리에 한정한다. 앱을 재시작하면 이전 승인 토큰은 사용할 수 없다. 이미 시작한 분석 작업 정보는 파일로 남는다.
 - 근거 ID가 있다는 이유만으로 모델의 주장을 인정하지 않는다. 현재 모델 설명은 출처에서 복사한 발췌문만 허용하고, 검사에 실패하면 구조화된 원래 결과를 표시한다.
 - 라우터 맥락은 코드가 만든 1.5KB 이하 메모(`agent/memo.py`)로 제한한다. 도구 행은 식별 필드만 짧게 잘라 넣고, 아티팩트 원문과 모델 문장은 넣지 않는다. 이름은 모델이 쓴 그대로 받아 코드가 실제 목록과 대조한다. 외부 tracing도 비활성화한다.
+- 결과 분석의 도구 고르기는 라우터 대화를 이어 붙인 호출 하나다. 모델은 `need`(보기/분석)와 화면 1~3개만 고르고, 실행할 화면·조건·CodeAct 여부는 코드가 검사해 정한다. 이 변경의 EC2 정확도·시간은 아직 측정하지 않았다.
 
 구현에서 확인한 공식 인터페이스는 [Ollama 구조화 출력](https://docs.ollama.com/capabilities/structured-outputs), [LangGraph 승인 중단과 재개](https://docs.langchain.com/oss/python/langgraph/interrupts), [Python MCP SDK](https://github.com/modelcontextprotocol/python-sdk)다.
 

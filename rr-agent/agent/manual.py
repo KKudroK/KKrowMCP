@@ -1,9 +1,10 @@
 """Analyzer manual: what each route and each rrudrok screen does.
 
-One source for every prompt that has to choose a tool: the router reads the
-route manual, the result-query picker and CodeAct read the view manual.
-They sit in the fixed part of each prompt (identical every call, so the
-model server can reuse it); the per-turn memo comes after them.
+One source for every prompt that has to choose a tool. The router and the
+result-analysis tool choice share one fixed prompt prefix with both manuals
+(route manual, view manual) and both rule sets, so the model server reads it
+once and reuses it; the per-turn memo comes after it. CodeAct reads the view
+manual too.
 
 Views follow rrudrok's own `show` reference (docs/cli_design_and_reference.md
 and docs/recovery_and_views.md in KKudroK/rrudrok). Only selectors that
@@ -26,21 +27,25 @@ KINDS = {
     "share-host": ("sharing", "access"),
 }
 QUERY_VIEWS = ("secrets", "drift")
+# What a result-analysis question needs, decided by the model from the question:
+# 보기 = show the chosen screens as they are; 분석 = combine evidence (CodeAct).
+NEEDS = ("보기", "분석")
+MAX_SCREENS = 3
 POD_SECTIONS = ("boundary", "tree", "tty", "net", "chains", "secrets", "api", "sessions", "drift",
                 "control", "share-host", "host-access", "gaps")
 
 ROUTE_MANUAL = """[칸 설명서]
 server (서버 관리) — 덤프 안의 내용은 보지 않는다.
 - list_dumps: 분석할 수 있게 등록된 덤프(case) 이름 목록. 예: 덤프 뭐 있어, 분석할 수 있는 거.
-- list_runs: 이미 돌린 분석 결과(run) 목록과 상태(완료·진행 중·실패). 예: 분석 목록, 결과 목록, 어떤 분석을 돌렸는지.
+- list_runs: 이미 돌린 분석 결과(run)들의 목록. 예: 분석 목록, 결과 목록, 어떤 분석을 돌렸는지. 분석 한 건의 진행 상태는 get_status.
 - server_status: 서버 디스크·메모리와 진행 중인 분석 작업 수.
 - get_audit: 이 run에서 부른 도구 기록.
-- cleanup: 에이전트 로그나 보고서 정리. 덤프와 분석 결과는 지우지 않는다. 승인 필요.
-analyze (분석 실행) — 끝난 결과를 읽지 않는다(그건 query).
+- cleanup: 에이전트 로그나 보고서 정리. 먼저 지울 후보 목록을 보여 주고(승인 불필요), 실제로 지울 때만 승인. 덤프와 분석 결과는 지우지 않는다.
+analyze (분석 실행) — 새 분석을 시작하거나 분석 한 건의 진행을 본다. 끝난 결과의 내용은 읽지 않는다(그건 query).
 - start_analysis: 덤프를 새로 분석한다. 입력 검사 후 승인을 받고 시작하며 수 분 걸린다.
 - check_case: 분석 전에 입력 파일만 검사한다.
-- get_status: 돌아가는 분석이 끝났는지 본다.
-query (결과 조회) — 끝난 분석 결과에서 파드·통신·세션·변조·비밀정보·타임라인·요약 등 덤프 안의 내용을 읽는다. 어떤 화면을 볼지는 이 칸 안에서 다시 고르므로 action은 null.
+- get_status: 분석 한 건이 어디까지 됐는지 본다(진행 중·끝남·실패, 로그 끝부분). 결과 내용은 보지 않는다.
+query (결과 분석) — 끝난 분석 결과에서 파드·통신·세션·변조·비밀정보·타임라인·요약 등 덤프 안의 내용을 읽는다. 어떤 화면을 볼지는 [도구 고르기]에서 다시 고르므로 action은 null.
 ioc (외부 평판) — 결과에서 공개 IP·도메인·해시를 추린다(extract_iocs). 외부 평판 조회를 분명히 요청할 때만 lookup_iocs(승인 필요). 원본 덤프나 파일은 보내지 않는다.
 report (보고서) — 보고서 파일을 명시적으로 요청할 때만 build_report(PDF/HTML). 만든 보고서 목록은 list_reports."""
 
@@ -64,3 +69,10 @@ VIEW_MANUAL = """[화면 설명서] rrudrok 분석 결과 화면. 화면 하나�
 - timeline: 시간순 이벤트. 부팅 기준·수집 시각·시각 미상을 나눈다. kind: sandbox, process, shim_exec, exited, printk, capture, residual.
 조건: kind는 drift·secrets·timeline·share-host에만, query는 secrets·drift에만, section은 pod에만 쓴다. 파드를 가리킨 질문에는 선택된 파드가 자동으로 붙는다.
 주의: 화면에 없다고 실제로 없었다는 뜻이 아니다(수집 범위·잘림). 관측은 실행·성공·인과를 입증하지 않는다."""
+
+
+PICK_RULES = """[도구 고르기 규칙] [도구 고르기] 요청이 오면 바로 위 결과 분석(query) 질문에 쓸 화면을 고른다.
+- need를 먼저 정한다. 결과를 그대로 보여 달라는 질문이면 보기다(화면이 여러 개여도 보기). 이유·행동·비교·순위·추적처럼 여러 근거를 모아 판단해야 하는 질문이면 분석이다.
+- screens: 질문에 답하려면 실제로 읽어야 하는 화면을 화면 설명서에서 1~3개 고른다. 분석이면 근거가 있는 화면을 모두 적는다. 한 화면에서 대상을 찾은 뒤 다른 화면에서 그 대상을 봐야 하면 둘 다 적는다.
+- 질문이 직전 화면의 #번호를 가리키면 그 항목이 나온 화면을 넣는다.
+- kind·query·section은 화면 설명서의 조건에 맞고 필요할 때만 적는다."""
