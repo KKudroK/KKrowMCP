@@ -34,7 +34,7 @@ def run(agent, decision):
 
 
 def run_screens(agent, screens):
-    """보기 with several screens: each one as it is, side by side, no CodeAct.
+    """need=show with several screens: each one as it is, side by side, no CodeAct.
 
     One result with every envelope in screen order; the memo numbers their
     rows the same way. A screen that failed is listed, never dropped quietly."""

@@ -9,9 +9,9 @@ For result questions the router only picks the route; the query cell's
 tool choice then runs too, exactly as the agent runs it: it continues the
 router's conversation (same prefix, memo, question and the router's own
 answer) with the short [도구 고르기] request. Its plan fills ``need``, ``mode``,
-``views`` and ``view`` (the one screen of a single-screen 보기, else "none").
-A plan the model breaks counts as CodeAct, which is what the agent then does,
-and is listed under ``plan_errors``.
+``views`` and ``view`` (the one screen of a single-screen show, else "none").
+A plan the model breaks is recorded as the agent's CodeAct fallback but never
+scored as correct, and is counted under ``plan_errors``.
 """
 from __future__ import annotations
 
@@ -95,7 +95,8 @@ def evaluate(router, corpus, *, threshold):
             elif actual.get("view") in VIEWS:
                 actual["views"] = [actual["view"]]  # preselected (offline router)
             asked_back = decision.confidence < threshold or bool(decision.ask_back)
-            matched = _matches(actual, expected)
+            # A broken plan is a model failure even when the fallback looks right.
+            matched = _matches(actual, expected) and "plan_error" not in row
             # Route when labeled; scope-only questions (X/G) are judged by scope.
             key = "route" if "route" in expected else "scope"
             row.update(actual=actual, ask_back=asked_back,

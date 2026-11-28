@@ -1,4 +1,4 @@
-"""결과 분석 칸: the model decides what the question needs, code runs it.
+"""결과 조회 칸: the model decides what the question needs, code runs it.
 
 The router only says "this is a result question". The tool choice continues
 the router's own conversation: same fixed prefix (both manuals, both rule
@@ -7,12 +7,16 @@ wrote it, then one short [도구 고르기] request. The model server has alread
 read everything but that request, so it only reads a few dozen tokens.
 
 The model answers two things, in this order:
-- need: 보기 (show the results as they are, one or more screens) or
-  분석 (reasons, behaviour, comparison, ranking or tracing across evidence)
+- need: show (the chosen screens, as they are, answer the question; also
+  several screens or a comparison screen such as diff/between) or
+  investigate (follow a target from one screen into another, or combine
+  values across screens to judge a reason or a ranking)
 - screens: 1-3 screens from the view manual, with optional selectors
 
-Code then runs 보기 as fixed screens and 분석 as CodeAct, with the screens as
-its starting hint. Code never guesses the need from the question text.
+Code then runs show as fixed screens and investigate as CodeAct, with the
+screens as its starting hint. Code never guesses the need from the question.
+The prompt avoids the word 분석 for this choice: it is everywhere else in the
+Korean prompt, and a choice called 분석 drew every answer to it (11-28 EC2).
 """
 from __future__ import annotations
 
@@ -21,7 +25,7 @@ import json
 from ..manual import KINDS, MAX_SCREENS, NEEDS, POD_SECTIONS, QUERY_VIEWS, VIEWS
 from ..router import NO_VIEW, ModelError
 
-SHOW, ANALYZE = NEEDS
+SHOW, INVESTIGATE = NEEDS
 SELECTORS = ("kind", "query", "section")
 _ALL_KINDS = sorted({kind for kinds in KINDS.values() for kind in kinds})
 
@@ -71,7 +75,7 @@ def parse_plan(raw: str) -> dict:
         screen = _screen(item)
         if screen not in screens:
             screens.append(screen)
-    return {"need": value["need"], "mode": "codeact" if value["need"] == ANALYZE else "fixed", "screens": screens}
+    return {"need": value["need"], "mode": "codeact" if value["need"] == INVESTIGATE else "fixed", "screens": screens}
 
 
 def describe(screen: dict) -> str:
@@ -84,7 +88,7 @@ def request(state: dict, matched=None) -> str:
     """The short follow-up turn: only what changed after the router answered."""
     from ..memo import clean
     focus = (state.get("focus") or {}).get("pod")
-    lines = ["[도구 고르기] 바로 위 질문은 결과 분석이다. 도구 고르기 규칙에 따라 need와 screens만 고른다.",
+    lines = ["[도구 고르기] 바로 위 질문에 쓸 화면을 도구 고르기 규칙에 따라 고른다. need와 screens만 쓴다.",
              "[현재 선택] run={} pod={}".format(clean(state.get("run_id"), 40) if state.get("run_id") else "없음",
                                             clean(focus, 60) if focus else "없음")]
     if matched:
@@ -139,7 +143,7 @@ def run(agent, decision):
     except ModelError:
         raise  # the model is unavailable; CodeAct would fail the same way
     except (ValueError, TypeError, KeyError):
-        plan = {"need": ANALYZE, "mode": "codeact", "screens": [], "invalid": True}
+        plan = {"need": INVESTIGATE, "mode": "codeact", "screens": [], "invalid": True}
     agent.query_plan = plan
     if plan["mode"] == "codeact":
         _record(agent, decision, "codeact", NO_VIEW, {})

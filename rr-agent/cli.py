@@ -97,7 +97,7 @@ def main(argv=None):
         monitor_thread = threading.Thread(target=monitor, name="rr-agent-jobs", daemon=True)
         monitor_thread.start()
         if not args.offline:
-            print("모델을 메모리에 올리는 중입니다. 준비되기 전에 물어보면 첫 답이 늦을 수 있습니다.")
+            print("모델을 메모리에 올리고 설명서를 미리 읽는 중입니다. 준비되기 전에 물어보면 첫 답이 늦을 수 있습니다.")
             threading.Thread(target=_warm_up, args=(agent,), name="rr-agent-warmup", daemon=True).start()
         try:
             while True:

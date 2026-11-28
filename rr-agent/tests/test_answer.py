@@ -342,8 +342,28 @@ class KeepAliveTests(unittest.TestCase):
         self.assertTrue(request.full_url.endswith("/api/generate"))
         self.assertEqual(payload["prompt"], "")
         self.assertEqual(payload["keep_alive"], -1)
+        self.assertEqual(payload["options"]["num_ctx"], client.config.num_ctx)  # no reload on the first question
         client.opener.open.side_effect = OSError("down")
         self.assertFalse(client.warm())
+
+    def test_warm_reads_the_fixed_prefix_every_router_prompt_starts_with(self):
+        from agent.router import Router
+        from agent.state import initial_state
+        client = self.client()
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = b'{"done":true}'
+        client.opener.open.return_value = response
+        self.assertTrue(client.warm(prefix=Router.prefix()))
+        load, prefill = [json.loads(call.args[0].data) for call in client.opener.open.call_args_list]
+        self.assertEqual(load["prompt"], "")
+        self.assertTrue(prefill["raw"])
+        self.assertEqual(prefill["options"]["num_predict"], 1)
+        self.assertEqual(prefill["options"]["num_ctx"], client.config.num_ctx)
+        router_prompt = client._harmony_prompt(Router.messages("덤프 뭐 있어?", initial_state()))
+        self.assertTrue(router_prompt.startswith(prefill["prompt"]))
+        # A failed prefill only costs the first question time; the model is loaded.
+        client.opener.open.side_effect = [response, OSError("slow")]
+        self.assertTrue(client.warm(prefix=Router.prefix()))
 
 
 if __name__ == "__main__":

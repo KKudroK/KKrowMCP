@@ -270,7 +270,7 @@ def render_result(result: dict) -> str | None:
     if status == "ok":
         if isinstance(result.get("evidence"), dict):
             return render_evidence(result["evidence"])
-        if isinstance(result.get("evidence"), list):  # 보기 with several screens
+        if isinstance(result.get("evidence"), list):  # need=show with several screens
             parts = [render_evidence(env) for env in result["evidence"] if isinstance(env, dict)]
             parts = [part for part in parts if part is not None]
             for failed in result.get("failed") or []:
