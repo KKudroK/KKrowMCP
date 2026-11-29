@@ -300,6 +300,34 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(self.service.calls[-1][1]["view"], "pod")
         self.assertEqual(self.service.calls[-1][1]["section"], "tree")
 
+    LONG_RUN = "drive-t1190-manual-20261126-20261126T024539Z-62738a"
+
+    def test_long_names_are_written_whole_in_the_memo(self):
+        state = initial_state()
+        state.update(run_id=self.LONG_RUN, catalog={"cases": [], "pods": {},
+                     "runs": [{"run_id": self.LONG_RUN, "case_id": "drive-t1190-manual-20261126", "status": "complete"}]})
+        text = memo.build(state)
+        self.assertIn(f"run={self.LONG_RUN}(완료)", text)
+        self.assertIn(f"[최근 run] {self.LONG_RUN}(완료)", text)
+        self.assertNotIn("…", text)
+
+    def test_a_name_the_analyst_did_not_type_is_not_a_mention(self):
+        # 2026-11-29 on EC2: the router copied the current run, cut to 40
+        # characters by the memo, into mentions.run; every question was asked back.
+        cut = self.LONG_RUN[:39] + "…"
+        agent = self.agent(decision(view="summary", mentions={"run": cut}))
+        agent.handle("/use " + self.LONG_RUN)
+        result = agent.handle("전체적으로 분석 결과 어때")
+        self.assertNotEqual(result["status"], "clarification")
+        self.assertEqual(self.service.calls[-1], ("get_result", {"run_id": self.LONG_RUN, "view": "summary",
+                                                                 "limit": 30, "offset": 0}))
+
+    def test_a_name_pasted_from_a_shortened_line_matches_by_its_start(self):
+        names = [self.LONG_RUN, "drive-t1190-20261126-20261126T015725Z-0d20b3"]
+        self.assertEqual(match(self.LONG_RUN[:39] + "…", names)[0], self.LONG_RUN)
+        self.assertEqual(match("drive-t1190-manual...", names)[0], self.LONG_RUN)
+        self.assertEqual(match("drive-t1190…", names), (None, names))  # still ambiguous: ask
+
     def test_pointed_ioc_limits_the_external_lookup(self):
         agent = self.agent(decision(route="ioc", view="none", action="extract_iocs"),
                            decision(route="ioc", view="none", action="lookup_iocs", refs=["#1"]))

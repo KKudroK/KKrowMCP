@@ -20,6 +20,11 @@ import re
 
 MEMO_BUDGET = 1536
 MAX_ITEMS = 8
+# Case, run and pod names are written whole: the router may copy them, and a
+# name cut to "…" matches nothing (2026-11-29: a 51-character run name cut at
+# 40 was copied back as a mention and every question was asked back).
+# They are format-checked names (no paths, no secrets), at most 128 characters.
+NAME_LIMIT = 128
 REFS = tuple(f"#{n}" for n in range(1, MAX_ITEMS + 1))
 
 _CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -72,7 +77,7 @@ def _row_item(row, kind, evidence_id):
     if pod:
         target["pod"] = pod
     if kind == "파드" and pod:
-        return {"kind": kind, "label": clean(pod, 60), "evidence_id": evidence_id, "target": target}
+        return {"kind": kind, "label": clean(pod, NAME_LIMIT), "evidence_id": evidence_id, "target": target}
     parts = []
     for key in _ID_KEYS:
         if _scalar(row.get(key)):
@@ -84,7 +89,7 @@ def _row_item(row, kind, evidence_id):
         if _scalar(row.get(key)):
             parts.append(f"{key}={clean(row[key], 30)}")
     if pod:
-        parts.append(f"pod={clean(pod, 60)}")
+        parts.append(f"pod={clean(pod, NAME_LIMIT)}")
     if not parts:
         return None
     return {"kind": kind, "label": " ".join(parts), "evidence_id": evidence_id, "target": target}
@@ -120,14 +125,14 @@ def screen_items(result: dict, message: str = "", source: str | None = None) -> 
     for row in result.get("runs")[:20] if isinstance(result.get("runs"), list) else []:
         if isinstance(row, dict) and isinstance(row.get("run_id"), str) and _NAME.fullmatch(row["run_id"]):
             status = _STATUS.get(row.get("status"), clean(row.get("status") or "?", 12))
-            items.append({"kind": "run", "label": f"{clean(row['run_id'], 40)}({status})",
+            items.append({"kind": "run", "label": f"{clean(row['run_id'], NAME_LIMIT)}({status})",
                           "evidence_id": None, "target": {"run": row["run_id"]}})
         else:
             items.append(placeholder("run"))
     for row in result.get("cases")[:20] if isinstance(result.get("cases"), list) else []:
         if isinstance(row, dict) and isinstance(row.get("case_id"), str) and _NAME.fullmatch(row["case_id"]):
             usable = row.get("available") is True
-            items.append({"kind": "덤프", "label": clean(row["case_id"], 40) + ("" if usable else "(사용 불가)"),
+            items.append({"kind": "덤프", "label": clean(row["case_id"], NAME_LIMIT) + ("" if usable else "(사용 불가)"),
                           "evidence_id": None, "target": {"case": row["case_id"]} if usable else {}})
         else:
             items.append(placeholder("덤프"))
@@ -250,17 +255,17 @@ def build(state: dict) -> str:
         lines.append((priority, text))
 
     add(0, "[현재 선택] case={} run={}{} pod={}".format(
-        clean(state.get("case_id"), 40) if state.get("case_id") else "없음",
-        clean(run_id, 40) if run_id else "없음",
+        clean(state.get("case_id"), NAME_LIMIT) if state.get("case_id") else "없음",
+        clean(run_id, NAME_LIMIT) if run_id else "없음",
         f"({_STATUS.get(run_status, clean(run_status, 12))})" if run_status else "",
-        clean(pod, 60) if pod else "없음"))
+        clean(pod, NAME_LIMIT) if pod else "없음"))
     cases = catalog.get("cases")
     if isinstance(cases, list):
-        add(5, "[등록 덤프] " + (", ".join(clean(c, 40) for c in cases[:10]) or "없음"))
+        add(5, "[등록 덤프] " + (", ".join(clean(c, NAME_LIMIT) for c in cases[:10]) or "없음"))
     if runs:
         recent = [row for row in runs if not state.get("case_id") or row.get("case_id") in (None, state.get("case_id"))][-3:]
         if recent:
-            add(5, "[최근 run] " + ", ".join(f"{clean(r['run_id'], 40)}({_STATUS.get(r.get('status'), clean(r.get('status') or '?', 12))})" for r in recent))
+            add(5, "[최근 run] " + ", ".join(f"{clean(r['run_id'], NAME_LIMIT)}({_STATUS.get(r.get('status'), clean(r.get('status') or '?', 12))})" for r in recent))
     last = memo.get("last")
     if last:
         add(2, "[직전 질문] " + clean(last.get("question") or "", 120))
@@ -284,7 +289,8 @@ def build(state: dict) -> str:
         for index, item in enumerate(items[:MAX_ITEMS]):
             ref = item.get("ref") or REFS[index]
             evidence = f" [{item['evidence_id']}]" if item.get("evidence_id") else ""
-            add(3 + (index + 1) / 100, f"{ref} {clean(item.get('kind') or '', 12)} {clean(item.get('label') or '', 80)}{evidence}")
+            limit = NAME_LIMIT + 16 if item.get("kind") in ("run", "덤프", "파드") else 80
+            add(3 + (index + 1) / 100, f"{ref} {clean(item.get('kind') or '', 12)} {clean(item.get('label') or '', limit)}{evidence}")
     history = memo.get("history") or []
     if history:
         add(6, "[이전 질문] " + " / ".join(clean(q, 80) for q in history[-4:]))

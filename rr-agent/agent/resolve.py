@@ -28,9 +28,15 @@ def _norm(text: str) -> str:
     return re.sub(r"[\s_\-.]+", "", text.casefold())
 
 
+_CUT = re.compile(r"(?:…|\.\.\.)$")
+
+
 def match(said: str, candidates: list[str]) -> tuple[str | None, list[str]]:
-    """(unique hit or None, candidates that matched at the deciding step)."""
-    said = said.strip()
+    """(unique hit or None, candidates that matched at the deciding step).
+
+    A name pasted from a shortened screen line ("…" or "...") is matched by
+    the part before the cut."""
+    said = _CUT.sub("", said.strip()).strip()
     if not said or not candidates:
         return None, []
     if said in candidates:
@@ -67,6 +73,15 @@ def _pods(agent) -> list[str]:
     return pods[run_id]
 
 
+def said_in(said: str, question: str) -> bool:
+    """A mention must be something the analyst actually typed in this question.
+
+    The router is told to copy names from the question only; a name it took
+    from the memo (the current run, a recent one) is not a new choice."""
+    key = _norm(_CUT.sub("", said.strip()))
+    return bool(key) and key in _norm(question)
+
+
 def _candidates(agent, kind: str, refresh=False) -> list[str]:
     if kind == "pod":
         return _pods(agent)
@@ -78,7 +93,7 @@ def _candidates(agent, kind: str, refresh=False) -> list[str]:
 
 def _ask(kind: str, said: str, found: list[str], known: list[str]) -> dict:
     noun, command = _WHAT[kind]
-    shown = memo.clean(said, 40)
+    shown = memo.clean(said, 80)
     if found:
         listed = ", ".join(found[:10])
         text = f"'{shown}'에 해당하는 {noun}이(가) 여러 개입니다: {listed}. 하나를 골라 다시 말씀해 주세요."
@@ -135,9 +150,10 @@ def resolve(agent, decision):
         for kind in ("case", "run", "pod"):
             if target.get(kind):
                 _select(agent, kind, check_selection(kind, target[kind]))
+    question = agent.state.get("question") or ""
     for kind in ("case", "run", "pod"):
         said = decision.mentions.get(kind)
-        if not said:
+        if not said or not said_in(said, question):
             continue
         if kind == "pod" and not agent.state.get("run_id"):
             return decision, agent.need_run()
@@ -153,9 +169,9 @@ def resolve(agent, decision):
         if hit != said:
             # Not typed exactly: say which real name was used.
             targets.setdefault("matched", []).append(
-                f"'{memo.clean(said, 40)}' → {hit} ({_WHAT[kind][0]})")
+                f"'{memo.clean(said, 80)}' → {hit} ({_WHAT[kind][0]})")
         _select(agent, kind, check_selection(kind, hit))
-    if decision.mentions.get("ioc"):
+    if decision.mentions.get("ioc") and said_in(decision.mentions["ioc"], question):
         targets["iocs"].append(decision.mentions["ioc"])
     agent.targets = targets
     return decision, None
