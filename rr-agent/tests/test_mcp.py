@@ -70,6 +70,15 @@ class MCPServerTests(unittest.TestCase):
         self.assertEqual(record("codeact", {"run_id": "run-1"}, {}, capability="c" * 48, code="print(1)")["status"], "ok")
         self.assertNotIn("c" * 48, repr(self.service.records))
 
+    def test_rejected_answer_is_recorded_without_code(self):
+        # 12-01 RS04: a rejected CodeAct final answer has no code; the server
+        # used to refuse it and the CLI process exited.
+        record = self.server.tools["_app_record_code"]
+        self.assertEqual(record("codeact", {"run_id": "run-1", "phase": "final_validation"}, {"reason": "x"},
+                                capability="c" * 48, status="rejected")["status"], "ok")
+        # Code is still required for a step that ran code.
+        self.assertEqual(record("codeact", {"run_id": "run-1"}, {}, capability="c" * 48)["status"], "error")
+
     def test_server_removes_environment_capability(self):
         with patch.dict(os.environ, {"RR_AGENT_APP_CAPABILITY": "c" * 48}):
             with patch("mcp_server.server._load_fastmcp", return_value=FakeFastMCP):

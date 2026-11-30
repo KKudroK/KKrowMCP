@@ -13,19 +13,60 @@ To teach the model something new, edit this file, not the examples.
 """
 from __future__ import annotations
 
-# The 14 rrudrok `show` screens, in rrudrok's own three stages.
+# The 15 rrudrok `show` screens, in rrudrok's own three stages.
+# attack needs rrudrok 1.0.1+ (schema v10): an older binary says so (service.py).
 VIEWS = ("summary", "nodes", "pods", "diff", "pod",
          "secrets", "control-sockets", "share-host",
-         "between", "chains", "requests", "sessions", "drift", "timeline")
+         "between", "chains", "requests", "sessions", "drift", "timeline", "attack")
 
 # Optional selectors and the screens that accept them (rrudrok_cli.py).
 KINDS = {
     "drift": ("memfd_fileless", "identity_mismatch", "host_socket_mount", "modified_exec_vma",
-              "unlinked_artifact", "writable_container_artifact", "temporary_archive"),
+              "unlinked_artifact", "writable_container_artifact", "temporary_archive",
+              # rrudrok 1.0.1 (12-01 pull): host files found in memory
+              "host_persistence_config", "host_build_artifact", "oci_image_document"),
     "secrets": ("k8s_sa_jwt", "env_secret", "runtime_credential"),
     "timeline": ("sandbox", "process", "shim_exec", "exited", "printk", "capture", "residual"),
     "share-host": ("sharing", "access"),
 }
+# Words that name each kind in a question (lower case). A kind the question
+# does not name is dropped by code (cells/query.py): "변조 흔적 전체" after a
+# memfd question kept kind=memfd_fileless, "타임라인 보여 줘" got
+# kind=sandbox (1 of 86 events) (12-01 RS04).
+KIND_WORDS = {
+    "memfd_fileless": ("memfd", "fileless", "파일리스", "파일 없이", "메모리에서만"),
+    "identity_mismatch": ("identity", "masquerad", "위장", "정체", "이름을 바꾼", "이름 바꾼", "이름을 바꿔",
+                          "이름이 다른", "이름 불일치", "경로 불일치", "가장한"),
+    "host_socket_mount": ("host_socket", "호스트 소켓", "소켓 마운트"),
+    "modified_exec_vma": ("exec_vma", "vma", "실행 메모리"),
+    "unlinked_artifact": ("unlinked", "삭제", "지워진", "지운", "지웠"),
+    "writable_container_artifact": ("writable", "쓰기 가능"),
+    "temporary_archive": ("archive", "압축"),
+    "host_persistence_config": ("persistence", "지속성", "자동 실행 설정", "cron", "systemd"),
+    "host_build_artifact": ("build_artifact", "빌드 산출물", "이미지 빌드"),
+    "oci_image_document": ("oci", "이미지 문서", "image manifest"),
+    "k8s_sa_jwt": ("jwt", "serviceaccount", "서비스어카운트", "sa 토큰"),
+    "env_secret": ("env_secret", "환경변수", "환경 변수"),
+    "runtime_credential": ("runtime_credential", "credential", "런타임 자격"),
+    "sandbox": ("sandbox", "샌드박스"),
+    "process": ("프로세스 이벤트", "process 이벤트"),
+    "shim_exec": ("shim",),
+    "exited": ("exited", "종료된 프로세스", "종료 이벤트"),
+    "printk": ("printk", "커널 로그", "dmesg"),
+    "capture": ("수집 시각", "capture"),
+    "residual": ("residual", "잔존"),
+    "sharing": ("sharing", "네임스페이스 공유", "자격 공유"),
+    "access": ("access", "호스트 경로 접근", "fd 접근"),
+}
+# Screen titles the analyst reads (screens.TITLES) and words for them. When a
+# question names exactly one of these screens and the model chose another,
+# code adds the named one: "연결 근거 보여 줘" went to between (0 rows)
+# instead of chains (12 rows) (12-01 RS04).
+VIEW_WORDS = {"chains": ("연결 근거", "체인"), "timeline": ("타임라인", "시간순"),
+              "drift": ("변조 흔적",), "sessions": ("세션",), "secrets": ("비밀정보",),
+              "pods": ("파드 목록",), "summary": ("전체 요약",), "between": ("통신 관계",),
+              "requests": ("go http 요청", "http 요청"), "diff": ("레플리카 비교",),
+              "attack": ("att&ck", "attack", "mitre", "공격 기법", "기법")}
 QUERY_VIEWS = ("secrets", "drift")
 # What a result question needs, decided by the model: show = the chosen screens
 # as they are answer it; investigate = follow or combine evidence (CodeAct).
@@ -67,8 +108,9 @@ VIEW_MANUAL = """[화면 설명서] rrudrok 분석 결과 화면. 화면 하나�
 - chains: 런타임 핸들 → 커널 FD → 소켓/CRI → 상대 파드로 이어지는 연결 근거, kubectl exec 자손 계보.
 - requests: Go HTTP/1·HTTP/2·gRPC 요청 객체와 그 고루틴·소켓·상대 파드. Go 런타임만.
 - sessions: 평문 HTTP, 복호화된 TLS·AEAD 세션, CRI gRPC 조각. 메모리 원문 일부가 들어 있다.
-- drift: 컨테이너 시작 뒤 생긴 변조 흔적. kind: memfd_fileless(파일 없이 메모리에서 실행), identity_mismatch(실행 이름·경로 불일치), host_socket_mount(호스트 소켓·타 파드 경로 마운트), modified_exec_vma(파일 없는 실행 메모리), unlinked_artifact(삭제됐지만 남은 파일), writable_container_artifact, temporary_archive. query로 검색어.
+- drift: 컨테이너 시작 뒤 생긴 변조 흔적. kind: memfd_fileless(파일 없이 메모리에서 실행), identity_mismatch(실행 이름·경로 불일치), host_socket_mount(호스트 소켓·타 파드 경로 마운트), modified_exec_vma(파일 없는 실행 메모리), unlinked_artifact(삭제됐지만 남은 파일), writable_container_artifact, temporary_archive, host_persistence_config(호스트 자동 실행 설정), host_build_artifact, oci_image_document. query로 검색어.
 - timeline: 시간순 이벤트. 부팅 기준·수집 시각·시각 미상을 나눈다. kind: sandbox, process, shim_exec, exited, printk, capture, residual.
+- attack: 분석기가 근거로 판정한 MITRE ATT&CK 기법(기법 번호·판정·파드·근거). 공격 기법, ATT&CK, 어떤 공격인지 물을 때.
 조건: kind는 drift·secrets·timeline·share-host에만, query는 secrets·drift에만, section은 pod에만 쓴다. 파드를 가리킨 질문에는 선택된 파드가 자동으로 붙는다.
 주의: 화면에 없다고 실제로 없었다는 뜻이 아니다(수집 범위·잘림). 관측은 실행·성공·인과를 입증하지 않는다."""
 

@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 
 from .audit import AuditStore
 from .config import Config, confined, identifier
-from .digest import order, page, pod_label, shown_lists, summarize
+from .digest import ALL_POD_LISTS, POD_LISTS, order, page, pod_label, shown_lists, summarize
 from .rrudrok_cli import CLIError, RrudrokCLI
 from .shaping import bounded, canonical, digest, redact, shape
 
@@ -24,6 +24,7 @@ TOOL_ARGUMENTS = {
     "check_case": {"case_id"}, "start_analysis": {"case_id","verify_hashes"},
     "get_status": {"run_id"}, "list_pods": {"run_id"},
     "get_result": {"run_id","view","pod","kind","query","section","limit","offset","pid","node","left","right","namespace","detail"},
+    "find_rows": {"run_id","view","where","fields","limit","pod","kind","query","section"},
     "get_audit": {"run_id","limit"}, "cleanup": {"target","dry_run"},
     "extract_iocs": {"run_id"}, "lookup_iocs": {"run_id","items"},
     "get_evidence": {"run_id","evidence_id"},
@@ -327,6 +328,73 @@ class Service:
         self.audit.save_evidence(evidence)
         return {"status":"ok","evidence":evidence}
 
+    # Lists inside dict-shaped results that find_rows searches.
+    _DICT_LISTS={"between":("relations",),"control-sockets":("connections","calls"),"diff":("pairs",),
+                 "share-host":("tasks","accesses")}
+
+    @staticmethod
+    def _field(row,dotted):
+        for part in str(dotted).split("."):
+            row=row.get(part) if isinstance(row,dict) else None
+        return row
+
+    @staticmethod
+    def _matches(value,wanted):
+        if isinstance(wanted,list):
+            return any(Service._matches(value,w) for w in wanted)
+        if isinstance(value,list):
+            return any(Service._matches(v,wanted) for v in value)
+        if isinstance(wanted,bool) or isinstance(value,bool):
+            return value is wanted
+        if isinstance(wanted,(int,float)) and isinstance(value,(int,float)):
+            return value==wanted
+        if value is None:
+            return False
+        return str(wanted).lower() in str(value).lower()
+
+    def find_rows(self,run_id,view,where=None,fields=None,limit=20,**selectors):
+        """Search EVERY row of one view on the server; return only the matches.
+
+        get_result shows the first page of a view (10-30 rows inside 12 KB).
+        CodeAct used to judge from that page ("수상한 프로세스와 이어지는
+        변조 흔적" looked only at the first rows). Here code reads the whole
+        rrudrok result, filters it by exact fields, and the model sees the
+        matches and the counts, never the unread rest (12-01)."""
+        if where is not None and (not isinstance(where,dict) or len(where)>6 or not all(isinstance(k,str) and 0<len(k)<=64 for k in where)):
+            raise ValueError("where must map up to 6 field names to values")
+        if fields is not None and (not isinstance(fields,list) or len(fields)>12 or not all(isinstance(f,str) and 0<len(f)<=64 for f in fields)):
+            raise ValueError("fields must list up to 12 field names")
+        if type(limit) is not int or not 1<=limit<=50:raise ValueError("Invalid row limit")
+        status=self.get_status(run_id)
+        if status["status"]!="complete":return {"status":"not_ready","run_id":run_id,"job_status":status["status"]}
+        path=self._run(run_id)
+        full=self.cli.show(path,view,limit=1,offset=0,all=True,**selectors)
+        if isinstance(full,list):
+            rows=[(view,r) for r in order(view,full) if isinstance(r,dict)]
+        elif isinstance(full,dict):
+            section=selectors.get("section")
+            keys=[k for s in str(section).split(",") for k in POD_LISTS.get(s,())] if view=="pod" and section else \
+                 list(ALL_POD_LISTS) if view=="pod" else list(self._DICT_LISTS.get(view,()))
+            rows=[]
+            for key in keys:
+                value=self._field(full,key)
+                if isinstance(value,list):
+                    rows.extend((key,r) for r in order(key,value) if isinstance(r,dict))
+        else:
+            rows=[]
+        where=where or {}
+        matched=[(name,r) for name,r in rows if all(self._matches(self._field(r,k),v) for k,v in where.items())]
+        def project(name,row):
+            out={k:self._field(row,k) for k in fields} if fields else dict(row)
+            if name!=view:out["_list"]=name
+            return out
+        shown=[project(n,r) for n,r in matched[:limit]]
+        selector={**selectors,"where":where,"fields":fields or [],"limit":limit}
+        table={"total":len(matched),"scanned":len(rows)}
+        evidence=shape(run_id,view,shown,self.config.limits.result_bytes,self.roots,selector=selector,summary=table,raw=full)
+        self.audit.save_evidence(evidence)
+        return {"status":"ok","evidence":evidence,"matched":len(matched),"scanned":len(rows)}
+
     def list_pods(self,run_id):
         """Every pod of a run with its UID: names repeat (a dead pod and its
         replacement), so the agent selects pods by UID."""
@@ -386,10 +454,39 @@ class Service:
             source.replace(trash/source.name)
         return {"status":"ok","quarantined":len(plan["files"]),"recovery_id":trash.name}
 
+    # Views that carry endpoints, URIs and file hashes. Secrets are never scanned.
+    IOC_VIEWS=("between","sessions","requests","chains","drift","timeline")
+
     def extract_iocs(self,run_id):
-        from .ioc import extract_iocs
-        self._run(run_id)
-        return {"status":"ok","run_id":run_id,"items":extract_iocs(self.audit.evidence(run_id))}
+        """Public indicators of the whole run, not only of screens already viewed.
+
+        Before 12-01 this read only stored evidence, i.e. the shown pages
+        (10 rows of each screen the analyst had opened). Now every IOC view
+        is read whole here (rrudrok --all; never sent to the model), and the
+        indicators are stored as one evidence record so a later lookup can
+        only send values that were observed."""
+        from .ioc import extract_iocs, private_ips
+        path=self._run(run_id)
+        found,scanned,failed,private=[],[],[],{}
+        for view in self.IOC_VIEWS:
+            try:
+                raw=self.cli.show(path,view,limit=1,offset=0,all=True)
+            except CLIError:
+                failed.append(view)
+                continue
+            scanned.append(view)
+            clean=redact(raw,self.roots)
+            for item in extract_iocs([{"id":view,"data":clean}]):
+                field={"ip":"ip","domain":"domain"}.get(item["type"],item["type"])
+                found.append({"source_view":view,field:item["value"]})
+            for ip in private_ips(clean):
+                private[ip]=private.get(ip,0)+1
+        if found:
+            evidence=shape(run_id,"ioc_scan",found,self.config.limits.result_bytes*4,self.roots,selector={"views":scanned})
+            self.audit.save_evidence(evidence)
+        items=extract_iocs(self.audit.evidence(run_id))
+        return {"status":"ok","run_id":run_id,"items":items,"scanned":scanned,"failed":failed,
+                "private_ips":dict(sorted(private.items(),key=lambda kv:-kv[1])[:8]),"private_ip_count":len(private)}
 
     def lookup_iocs(self,run_id,items):
         from .ioc import extract_iocs

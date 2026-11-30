@@ -66,7 +66,7 @@ def _feedback_message(result, shaped, *, run_id=None):
     observation = json.dumps({"tool_results": shaped["tool_results"], "output": shaped.get("output", "")}, ensure_ascii=False)
     feedback = {
         "trusted_execution": {"status": shaped.get("status"), "error": bounded_text(str(shaped.get("error") or ""), 200)},
-        "trusted_guidance": "get_result, extract_iocs, get_evidence are predefined Python globals. Call them directly; do not import them. extract_iocs() accepts no positional arguments.",
+        "trusted_guidance": "get_result, find_rows, extract_iocs, get_evidence are predefined Python globals. Call them directly; do not import them. extract_iocs() accepts no positional arguments. get_result shows only a first page; use find_rows to search every row.",
         # The data was sanitized before JSON serialization. Do not reinterpret
         # escaped newlines in a traceback as Windows paths (e.g. 'k:\\n...').
         "observation": observation.encode("utf-8")[:1600].decode("utf-8", errors="ignore"),
@@ -105,8 +105,15 @@ def run(agent, decision, seed=None):
         "{kind:'code',code:...,answer:'',facts:[]}. Before a successful evidence query, only kind=code is allowed. "
         "After observing evidence, return code again or a short final facts selection. "
         "Available functions: get_result(view='summary', limit=3, pod='namespace/pod'), "
+        "find_rows(view, where={'comm': 'httpd'}, fields=['host_pid','path'], limit=20, kind=..., section=...), "
         "extract_iocs(), get_evidence(evidence_id=None). The current run is inserted by the app; "
-        "These three helpers already exist in Python globals: call them directly, never import them. "
+        "These four helpers already exist in Python globals: call them directly, never import them. "
+        "get_result returns only the FIRST PAGE of a view; never conclude that something is absent from it. "
+        "find_rows searches EVERY row of the view on the server and returns the matches with "
+        "matched (count of all matches) and scanned (all rows read): use it to answer which/how many, and to "
+        "follow a value (host_pid, pod_uid, path, comm) from one view into another. where values match "
+        "case-insensitive substrings for text and exact numbers; a dotted field such as 'process.host_pid' reads "
+        "inside a row (pod section=tree rows keep the pid in process.host_pid). "
         "extract_iocs() accepts no positional arguments. "
         "Selectors are direct keyword arguments such as pod, query, kind, section, left, right; "
         "there is no filters argument, selector dictionary or selector list. "
@@ -205,7 +212,7 @@ def run(agent, decision, seed=None):
         iteration_tools = []
 
         def relay(name, args):
-            if name not in ("get_result", "extract_iocs", "get_evidence") or args.get("run_id") != run_id:
+            if name not in ("get_result", "find_rows", "extract_iocs", "get_evidence") or args.get("run_id") != run_id:
                 raise ValueError("CodeAct attempted an out-of-scope tool")
             observed = agent.call(name, args)
             iteration_tools.append(safe_model_data({"tool": name, "result": observed}))

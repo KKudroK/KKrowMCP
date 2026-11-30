@@ -10,7 +10,8 @@ from dataclasses import asdict
 from . import memo
 from .answer import AnswerNode
 from .resolve import resolve
-from .router import ModelError, OllamaClient, RouteDecision, Router, check_selection, safe_model_data, safe_text
+from .router import (ModelError, OllamaClient, RouteDecision, Router, check_selection, safe_model_data, safe_text,
+                     set_local_roots)
 from .state import AgentState, initial_state
 
 _REFERENCE = re.compile(r"(?<![A-Za-z0-9])(?:[DCS]-[A-Za-z0-9_-]+|E-[a-f0-9]{16})(?![A-Za-z0-9])")
@@ -32,7 +33,24 @@ _TOOL_STEPS = {"list_dumps": "덤프 목록 읽는 중", "list_runs": "분석 �
                "build_report": "보고서 만드는 중", "list_reports": "보고서 목록 읽는 중"}
 
 
+def _local_roots(service):
+    """This server's folders: the service's live list, or the same list built from config (MCP mode)."""
+    roots = getattr(service, "roots", None)
+    if isinstance(roots, list):
+        return roots
+    config = getattr(service, "config", None)
+    paths = getattr(config, "paths", None)
+    found = [getattr(paths, key) for key in ("dumps", "runs", "reports", "state") if getattr(paths, key, None)]
+    for table in ("cases", "runs"):
+        values = getattr(config, table, None)
+        if isinstance(values, dict):
+            found.extend(values.values())
+    return found
+
+
 def _tool_step(name, args):
+    if name == "find_rows" and isinstance(args, dict):
+        return f"rrudrok 전체 행에서 찾는 중: show {args.get('view')}"
     if name == "get_result" and isinstance(args, dict):
         extra = ", ".join(f"{key}={args[key]}" for key in ("kind", "query", "section") if args.get(key))
         return f"rrudrok 조회 중: show {args.get('view')}" + (f" ({extra})" if extra else "")
@@ -42,6 +60,7 @@ def _tool_step(name, args):
 class InvestigationAgent:
     def __init__(self, service, *, offline=False, model_client=None):
         self.service = service
+        set_local_roots(_local_roots(service))
         self.offline = offline
         self.model = model_client if model_client is not None else None if offline else OllamaClient(service.config.model)
         self.router = Router(self.model, offline=offline)
@@ -167,7 +186,9 @@ class InvestigationAgent:
             return self._finish(question, result)
         except ModelError as exc:
             return self._finish(question, {"status": "error", "error": safe_text(str(exc)), "error_code": exc.code})
-        except (ValueError, KeyError, TypeError) as exc:
+        except (ValueError, KeyError, TypeError, RuntimeError) as exc:
+            # RuntimeError: a failed audit write or a closed MCP transport. One
+            # question fails; the session stays open (12-01: it used to exit).
             return self._finish(question, {"status": "error", "error": safe_text(str(exc))})
 
     run = handle
@@ -399,6 +420,10 @@ class InvestigationAgent:
             if result.get("status") in ("starting", "started", "running"):
                 continue
             self.active_runs.discard(run_id)
+            from .presentation import status_label
+            # 12-01: the notice printed rrudrok's raw "complete".
+            done = "끝났습니다. '/use " + run_id + "' 후 '전체 요약 보여 줘'로 볼 수 있습니다." \
+                if result.get("status") == "complete" else f"{status_label(result.get('status'))}."
             notifications.append({"run_id": run_id, "status": result.get("status"),
-                                  "message": f"분석 {run_id}: {result.get('status', 'unknown')}"})
+                                  "message": f"분석 {run_id}: {done}"})
         return notifications

@@ -45,7 +45,32 @@ _SECRET = re.compile(r"(?i)(?:bearer\s+\S+|(?:api[_-]?key|password|token)\s*[=:]
 
 
 def safe_text(value: str) -> str:
+    """Free text (questions, errors, approvals, memo): any path-like text is masked."""
     return _SECRET.sub("[REDACTED]", _PATH.sub("[PATH]", value))[:12000]
+
+
+# This analysis server's own folders (dumps, runs, reports, state, registered
+# case files and result folders). The service keeps the live list; the agent
+# registers it once (graph.py). Evidence is already masked with it by the
+# service (shaping.redact); this is the second, client-side pass.
+_LOCAL_ROOTS: dict = {"roots": ()}
+
+
+def set_local_roots(roots) -> None:
+    _LOCAL_ROOTS["roots"] = roots if roots is not None else ()
+
+
+def safe_evidence(value: str) -> str:
+    """Values observed inside the dump: secrets and this server's folders masked.
+
+    A path inside a container (/tmp/.perfcc, /run/containerd/...) is the
+    evidence itself. safe_text masked every /tmp, /run, /var path, so the
+    analyst never saw the IOC and two deleted-file rows looked the same
+    (12-01, RS04)."""
+    text = str(value)
+    for root in sorted((str(r) for r in _LOCAL_ROOTS["roots"] if str(r)), key=len, reverse=True):
+        text = text.replace(root, "[LOCAL_PATH]").replace(root.replace("\\", "/"), "[LOCAL_PATH]")
+    return _SECRET.sub("[REDACTED]", text)[:12000]
 
 
 def bounded_text(value: str, max_bytes: int) -> str:
@@ -53,14 +78,23 @@ def bounded_text(value: str, max_bytes: int) -> str:
     return safe_text(value).encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
 
 
+# Fields that describe this server, not the dump: never sent to the model.
+# path, exe_path, unix_path, path_or_uri and argv are observed evidence and
+# stay (12-01: the model never saw the deleted /tmp/.perfcc or an HTTP URI).
+_LOCAL_KEYS = re.compile(r"(?i)^(?:paths|directory|command|code|api_key|password|case_file|log_tail|out_dir|.*_dir|.*_file)$")
+
+
+_FREE_TEXT_KEYS = {"error", "errors", "reason", "message", "stderr"}  # tool messages, not observations
+
+
 def safe_model_data(value: Any) -> Any:
     if isinstance(value, dict):
-        return {k: safe_model_data(v) for k, v in value.items()
-                if not re.search(r"(?i)(?:^|_)(?:path|paths|directory|command|argv|code|api_key|password)(?:$|_)", k)}
+        return {k: (safe_text(v) if k in _FREE_TEXT_KEYS and isinstance(v, str) else safe_model_data(v))
+                for k, v in value.items() if not _LOCAL_KEYS.match(str(k))}
     if isinstance(value, list):
         return [safe_model_data(v) for v in value[:40]]
     if isinstance(value, str):
-        return safe_text(value)
+        return safe_evidence(value)
     return value
 
 

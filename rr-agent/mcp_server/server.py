@@ -77,6 +77,12 @@ def create_server(service: Service, *, capability: str | None = None):
         return invoke("get_result", arguments)
 
     @server.tool()
+    def find_rows(run_id: str, view: str, where: dict[str, Any] | None = None, fields: list[str] | None = None, limit: int = 20, pod: str | None = None, kind: str | None = None, query: str | None = None, section: str | None = None) -> dict:
+        """Search every row of one rrudrok view and return only the rows matching all where fields."""
+        arguments = {key: value for key, value in locals().items() if key in TOOL_ARGUMENTS["find_rows"] and value is not None}
+        return invoke("find_rows", arguments)
+
+    @server.tool()
     def get_audit(run_id: str | None = None, limit: int = 100) -> dict:
         """Read redacted tool audit records for a run."""
         return invoke("get_audit", {"run_id": run_id, "limit": limit})
@@ -123,6 +129,10 @@ def create_server(service: Service, *, capability: str | None = None):
         """Private application code audit channel; never expose to a model."""
         if not trusted(capability):
             return {"status": "error", "error": "Application capability required"}
+        # A rejected final answer is recorded without code: no code ran in that
+        # step. Before 12-01 this returned an error and the CLI process exited.
+        if code is None and status == "rejected":
+            code = ""
         if tool != "codeact" or not isinstance(code, str) or len(code.encode("utf-8")) > 1024 * 1024:
             return {"status": "error", "error": "Invalid code audit record"}
         # The capability is deliberately excluded from all audit arguments.

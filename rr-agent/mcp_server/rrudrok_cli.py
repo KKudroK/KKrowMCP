@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-VIEWS = frozenset("summary nodes pods diff pod between chains sessions drift secrets timeline processes process net files objects goroutines code find requests control-sockets share-host fds threads vfs slab printk".split())
+VIEWS = frozenset("summary nodes pods diff pod attack between chains sessions drift secrets timeline processes process net files objects goroutines code find requests control-sockets share-host fds threads vfs slab printk".split())
 KINDS = {"drift", "secrets", "chains", "timeline", "share-host"}
 QUERIES = {"secrets", "objects", "goroutines", "code", "find", "drift", "files", "process"}
 SECTIONS = frozenset("boundary slab tree tty runtime net vfs gaps chains secrets sessions drift control share-host host-access api".split()) | {f"{i:02d}" for i in range(1,17)}

@@ -19,7 +19,7 @@ import re
 from mcp_server.shaping import redact
 from .approve import approval_prompt
 from .presentation import render_result
-from .router import ModelError, bounded_text, safe_model_data, safe_text
+from .router import ModelError, bounded_text, safe_evidence, safe_model_data, safe_text
 
 _REFERENCE = re.compile(r"(?<![A-Za-z0-9])(?:[DCS]-[A-Za-z0-9_-]+|E-[a-f0-9]{16})(?![A-Za-z0-9])")
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -103,6 +103,26 @@ _RULES = (
      lambda c: "서버에서 rrudrok 실행 파일을 찾지 못했습니다. config.toml [paths].rrudrok 경로를 확인해 주세요."),
     (r"exceeds configured raw result limit",
      lambda c: "결과가 너무 커서 읽지 않았습니다. 파드나 개수로 범위를 좁혀서 다시 물어봐 주세요."),
+    (r"Analysis incomplete",
+     lambda c: "분석 결과가 아직 다 저장되지 않았습니다"
+               + (" (ATT&CK 판정 전)" if "ATT&CK" in c["raw"] else "")
+               + ". 분석이 끝났는지 상태를 확인하고, 끝났는데도 같으면 그 rrudrok 버전으로 다시 분석해야 합니다."),
+    # An older rrudrok on the server (12-01 EC2: no `show attack`).
+    (r"unrecognized subcommand",
+     lambda c: "서버의 rrudrok 버전에는 이 조회가 없습니다"
+               + (f"(show {m.group(1)})" if (m := re.search(r"unrecognized subcommand '([\w-]+)'", c["raw"])) else "")
+               + ". rrudrok를 최신 버전(1.0.1 이상)으로 바꾸고, 필요하면 그 버전으로 다시 분석해야 볼 수 있습니다."),
+    # case.json written for another rrudrok version (12-01: the Drive case.json had node, k8s_node_name, ...).
+    (r"unknown field `",
+     lambda c: "case.json 형식이 서버의 rrudrok 버전과 맞지 않습니다"
+               + (f": 모르는 항목 {m.group(1)}" if (m := re.search(r"unknown field `([^`]+)`", c["raw"])) else "")
+               + (f". 쓸 수 있는 항목: {', '.join(re.findall(r'`([^`]+)`', c['raw'].split('expected', 1)[1])[:8])}"
+                  if "expected" in c["raw"] else "")
+               + ". 노드 항목을 이 형식으로 고친 case.json을 따로 만들고 원본은 보관해 주세요."),
+    (r"missing field `",
+     lambda c: "case.json에 꼭 있어야 하는 항목이 빠졌습니다"
+               + (f": {m.group(1)}" if (m := re.search(r"missing field `([^`]+)`", c["raw"])) else "")
+               + ". 커널 덤프(kernel_dump)와 심볼 파일(isf) 경로가 있는지 확인해 주세요."),
     (r"rrudrok returned invalid JSON",
      lambda c: "rrudrok 출력이 JSON 형식이 아니라 읽지 못했습니다. 서버의 rrudrok 버전을 확인해 주세요."),
     (r"Local MCP|MCP tool execution failed|MCP server returned no JSON|local MCP server",
@@ -169,7 +189,10 @@ class AnswerNode:
             # Guidance a cell already wrote (clarification, need a run, nothing
             # to look up, CodeAct limits). Keep it verbatim.
             return str(result["message"]), "cell"
-        if model_route and status == "ok" and self.agent.state.get("route") != "query":
+        if (model_route and status == "ok" and self.agent.state.get("route") != "query"
+                and render_result(result) is None):
+            # Indicator lists and reputation results have their own code-written
+            # view (12-01: the model took 86 s and cited evidence for "none").
             # External IOC results. Result questions shown as analyzer command
             # screens end here without a model: the screen is code-written from
             # rrudrok's own counts and rows (screens.py), so nothing to check.
@@ -178,6 +201,10 @@ class AnswerNode:
                 return written, "model"
         rendered = render_result(result)
         if rendered is not None:
+            adjusted = [str(a) for a in result.get("adjusted") or [] if isinstance(a, str)]
+            if adjusted:
+                # First line: the analyst sees at once that the condition was changed.
+                rendered = "※ " + " · ".join(adjusted[:3]) + "\n" + rendered
             return rendered, "fixed"
         return "결과를 받았지만 이 형식의 요약을 표시하지 못했습니다. --json으로 상세 결과를 확인해 주세요.", "fixed"
 
@@ -244,7 +271,7 @@ class AnswerNode:
                                           {"role": "user", "content": user}])
         except (ModelError, ValueError, TypeError):
             return None
-        text = safe_text(text if isinstance(text, str) else "").strip()
+        text = safe_evidence(text if isinstance(text, str) else "").strip()
         return text if self.check(text, check_data, ids, question) else None
 
     @staticmethod
@@ -352,7 +379,7 @@ class AnswerNode:
                                           {"role": "user", "content": user}])
         except (ModelError, ValueError, TypeError):
             return None
-        text = safe_text(text if isinstance(text, str) else "").strip()
+        text = safe_evidence(text if isinstance(text, str) else "").strip()
         if not text or len(text) > 400 or "<|" in text or re.search(r"완료(?:했|되었)|성공(?:했|하였)", text):
             return None
         return text

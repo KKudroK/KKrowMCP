@@ -203,18 +203,19 @@ class AnswerNodeTests(unittest.TestCase):
                 self.assertEqual(result["answer_node"], "fixed")
                 self.assertEqual(len(self.model.messages), 1)
 
-    def test_ioc_extraction_is_model_written_from_items(self):
+    def test_ioc_extraction_is_code_written_from_items(self):
         service = FakeService()
         original = service.call
         service.call = lambda name, args: ({"status": "ok", "run_id": "drive-1", "items": [
             {"type": "ip", "value": "203.0.113.7", "evidence_ids": ["E-0123456789abcdef"]}]}
             if name == "extract_iocs" else original(name, args))
-        agent = self.agent([route(route="ioc", action="extract_iocs"),
-                            "관측된 공개 IP는 203.0.113.7 하나이며 아직 외부로 보내지 않았습니다 [E-0123456789abcdef]"], service)
+        # 12-01 RS04: the model took 86 s for this list; code writes it now.
+        agent = self.agent([route(route="ioc", action="extract_iocs")], service)
         agent.handle("/use drive-1")
         result = agent.handle("공개 IOC 뭐 있어? 외부 조회 말고")
-        self.assertEqual(result["answer_node"], "model")
+        self.assertEqual(result["answer_node"], "fixed")
         self.assertIn("203.0.113.7", result["message"])
+        self.assertIn("아직 외부로 보내지 않았습니다", result["message"])
 
 
     def test_offline_never_uses_model_and_errors_show_reason(self):
@@ -317,7 +318,12 @@ class IOCPresentationTests(unittest.TestCase):
         text = render_ioc_items([{"type": "ip", "value": "203.0.113.7", "evidence_ids": ["E-1", "E-2"]}])
         self.assertIn("아직 외부로 보내지 않았습니다", text)
         self.assertIn("IP: 203.0.113.7 (근거 2건)", text)
-        self.assertIn("공개 지표가 없습니다", render_ioc_items([]))
+        self.assertIn("공개 지표(공인 IP·도메인·해시)가 없습니다", render_ioc_items([]))
+        text = render_ioc_items([], {"scanned": ["between", "sessions"], "failed": ["requests"],
+                                     "private_ips": {"192.168.76.10": 3}, "private_ip_count": 1})
+        self.assertIn("훑은 결과(run 전체): 통신 관계, 세션", text)
+        self.assertIn("읽지 못한 결과: Go HTTP 요청", text)
+        self.assertIn("내부·사설 IP 1개는 외부 조회 대상이 아닙니다 (예: 192.168.76.10)", text)
 
 
 class KeepAliveTests(unittest.TestCase):

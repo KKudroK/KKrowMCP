@@ -102,10 +102,17 @@ class PresentationTests(unittest.TestCase):
         self.assertIn("나머지 반환 항목은 생략", text)
 
     def test_evidence_never_displays_raw_paths_or_secret_fields(self):
-        text = render_evidence(self.evidence([{"path": "/data/private/core", "api_key": "SYNTHETIC_SECRET_VALUE",
-                                              "preview_utf8": "private value", "process_key": "1624:5721",
-                                              "exe_path": "/usr/bin/python3.12", "comm": "evil\x1b[31m"}]))
-        self.assertNotIn("/data/private", text)
+        from agent.router import set_local_roots
+        set_local_roots(["/data/private"])
+        try:
+            text = render_evidence(self.evidence([{"path": "/data/private/core", "api_key": "SYNTHETIC_SECRET_VALUE",
+                                                  "preview_utf8": "private value", "process_key": "1624:5721",
+                                                  "exe_path": "/usr/bin/python3.12", "comm": "evil\x1b[31m",
+                                                  "unlinked": "/tmp/.perfcc"}]))
+        finally:
+            set_local_roots(())
+        self.assertNotIn("/data/private", text)  # this server's folder
+        self.assertIn("/tmp/.perfcc", text)      # a path inside the dump is the evidence
         self.assertNotIn("SYNTHETIC_SECRET_VALUE", text)
         self.assertNotIn("private value", text)
         self.assertIn("process_key", text)

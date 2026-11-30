@@ -11,15 +11,16 @@ from __future__ import annotations
 
 import re
 
-from mcp_server.digest import pod_label
+from mcp_server.digest import pod_label, technique_label
 from mcp_server.shaping import redact
-from .router import safe_text
+from .router import safe_evidence
 
 ROWS = 10  # numbered rows per screen; memo.MAX_ITEMS is the same
 
 TITLES = {"summary": "전체 요약", "nodes": "노드", "pods": "파드 목록", "diff": "레플리카 비교", "pod": "파드 상세",
           "secrets": "비밀정보", "control-sockets": "제어 소켓", "share-host": "호스트 공유", "between": "통신 관계",
-          "chains": "연결 근거", "requests": "Go HTTP 요청", "sessions": "세션", "drift": "변조 흔적", "timeline": "타임라인"}
+          "chains": "연결 근거", "requests": "Go HTTP 요청", "sessions": "세션", "drift": "변조 흔적", "timeline": "타임라인",
+          "attack": "공격 기법(ATT&CK)"}
 UNITS = {"pods": "개", "nodes": "개"}
 # Section of `show pod` → (Korean name, lists whose rows are shown).
 SECTIONS = {"boundary": ("상태·수집 경계", ()), "tree": ("프로세스", ("processes",)), "tty": ("터미널 기록", ("tty_buffers",)),
@@ -38,7 +39,10 @@ LIST_NAMES = {"processes": "프로세스", "relations": "통신 관계", "socket
               "tasks": "태스크", "accesses": "접근 기록"}
 GROUP_NAMES = {"state": "상태", "drift_kind": "종류", "secret_kind": "종류", "protocol": "프로토콜",
                "source_kind": "출처", "kind": "종류", "chain_kind": "종류", "confidence": "신뢰도",
-               "relation_kind": "종류", "flow_category": "흐름"}
+               "relation_kind": "종류", "flow_category": "흐름", "status": "판정", "technique": "기법"}
+# rrudrok's clock domains, said plainly: a boot-relative time is not a wall-clock time.
+CLOCKS = {"KERN_BOOT_NS": "부팅 후 경과 시간 기준, 실제 시각 아님", "CAPTURE_UTC": "UTC", "ANALYSIS_UTC": "분석한 시각(UTC)",
+          "UNKNOWN_TIME": "시각 미상", "UNSPECIFIED": "기준 미상"}
 SUMMARY_LINES = (  # (Korean label, digest count key) per line of the summary screen
     (("노드", "nodes"), ("파드", "pods"), ("프로세스", "processes"), ("코어 덤프 프로세스", "core_processes"),
      ("커널에서만 본 프로세스", "kernel_only_processes")),
@@ -61,7 +65,7 @@ def v(value, limit=60) -> str | None:
         return None
     if type(value) is bool:
         return "예" if value else "아니오"
-    text = _CTRL.sub(" ", safe_text(redact(str(value))))
+    text = _CTRL.sub(" ", safe_evidence(redact(str(value))))
     text = " ".join(text.split())
     if not text:
         return None
@@ -140,7 +144,11 @@ def line(view: str, row, kind: str | None = None) -> str:
     if key == "processes":
         proc = row.get("process") if isinstance(row.get("process"), dict) else row
         return _join(_join(_pid(proc.get("host_pid")), v(proc.get("comm"), 24), sep=" "), v(row.get("exe_path"), 70),
-                     v(proc.get("match_status"), 20))
+                     f"부모 pid {proc['ppid']}" if type(proc.get("ppid")) is int else None, v(proc.get("match_status"), 20))
+    if key == "attack":
+        return _join(v(technique_label(row), 70), v(row.get("status"), 24), pod_label(row) or v(row.get("node"), 40),
+                     v(row.get("behavior"), 70),
+                     f"근거 {len(row['evidence_ids'])}건" if isinstance(row.get("evidence_ids"), list) else None)
     if key == "nodes":
         return _join(v(row.get("node_name"), 50), f"파드 {row.get('pod_count')}" if type(row.get("pod_count")) is int else None,
                      f"프로세스 {row.get('process_count')}" if type(row.get("process_count")) is int else None,
@@ -219,6 +227,23 @@ def _count_line(view, table) -> str:
     return f"{name} {total}{unit}" if type(total) is int else name
 
 
+def _engine(item) -> str | None:
+    """kernel(partial, 오류 3·경고 1) from one engines_not_ok entry (older digests: a name)."""
+    if not isinstance(item, dict):
+        return v(item, 40)
+    detail = [v(item.get("status"), 20)]
+    if type(item.get("error_count")) is int:
+        detail.append(f"오류 {item['error_count']}")
+    if type(item.get("warning_count")) is int:
+        detail.append(f"경고 {item['warning_count']}")
+    name = v(item.get("name"), 40)
+    detail = ", ".join(d for d in detail if d)
+    return f"{name}({detail})" if name and detail else name
+
+
+SAME_NAMES = 3  # same-name pods listed by name; the rest are counted
+
+
 def digest_lines(view: str, table: dict) -> list[str]:
     if not isinstance(table, dict) or not table:
         return []
@@ -234,11 +259,16 @@ def digest_lines(view: str, table: dict) -> list[str]:
         engines = _top("분석 엔진 상태", table.get("engines"))
         if engines:
             lines.append(engines)
-        if table.get("engines_not_ok"):
-            lines.append("완료가 아닌 엔진: " + ", ".join(v(e, 40) for e in table["engines_not_ok"] if v(e, 40)))
+        trouble = [_engine(e) for e in table.get("engines_not_ok") or []]
+        trouble = [t for t in trouble if t]
+        if trouble:
+            reason = "완료되지 않은 엔진이 있어 일부 결과만 있습니다" if str(status).lower() == "partial" else "완료가 아닌 엔진"
+            lines.append(f"{reason}: " + ", ".join(trouble))
         for window in table.get("capture") or []:
             if isinstance(window, dict):
-                lines.append(f"수집 시간: {v(window.get('node'), 40) or '-'} {v(window.get('started'), 30) or '?'} ~ {v(window.get('finished'), 30) or '?'}")
+                clock = CLOCKS.get(str(window.get("clock") or ""), v(window.get("clock"), 30))
+                lines.append(f"수집 시간: {v(window.get('node'), 40) or '-'} {v(window.get('started'), 30) or '?'} ~ "
+                             f"{v(window.get('finished'), 30) or '?'}" + (f" ({clock})" if clock else ""))
         return lines
     if view == "pod":
         pod = table.get("pod") or {}
@@ -301,12 +331,38 @@ def digest_lines(view: str, table: dict) -> list[str]:
     by_pod = _top("파드별", table.get("by_pod"))
     if by_pod:
         lines.append(by_pod)
+    namespaces = _top("네임스페이스", table.get("namespaces"))
+    if namespaces:
+        lines.append(namespaces)
     same = table.get("same_name")
     if isinstance(same, dict) and same:
-        lines.append("같은 이름 파드: " + ", ".join(f"{v(k, 120)} {n}개" for k, n in same.items()) + " (UID로 구분합니다)")
+        # 16 pairs made one line of ~1,000 characters (12-01 RS04).
+        shown = list(same.items())[:SAME_NAMES]
+        rest = len(same) - len(shown)
+        lines.append("같은 이름 파드: " + ", ".join(f"{v(k, 80)} {n}개" for k, n in shown)
+                     + (f" 외 {rest}가지" if rest > 0 else "") + " (UID로 구분합니다)")
     if isinstance(table.get("lists"), dict) and table["lists"]:
         lines.append(" · ".join(f"{LIST_NAMES.get(k, k)} {n}" for k, n in table["lists"].items()))
     return lines
+
+
+def _depths(rows) -> dict:
+    """Depth of each shown process under its shown parent (lineage indentation)."""
+    procs = {}
+    for kind, row in rows:
+        if kind == "processes" and isinstance(row, dict):
+            proc = row.get("process") if isinstance(row.get("process"), dict) else row
+            if type(proc.get("host_pid")) is int:
+                procs[proc["host_pid"]] = (proc.get("ppid"), row)
+    depth = {}
+    for pid, (ppid, row) in procs.items():
+        n, seen = 0, {pid}
+        while ppid in procs and ppid not in seen and n < 8:
+            seen.add(ppid)
+            n += 1
+            ppid = procs[ppid][0]
+        depth[id(row)] = n
+    return depth
 
 
 # ---- the screen --------------------------------------------------------------------
@@ -326,8 +382,10 @@ def render_screen(envelope: dict, start: int = 1) -> tuple[str, int]:
     lines = [f"■ {title} [{envelope.get('id')}]"]
     lines.extend(digest_lines(view, table))
     rows = display_rows(envelope)
+    depth = _depths(rows)
     for number, (kind, row) in enumerate(rows, start):
-        lines.append(f"{number}. {line(view, row, kind)}")
+        indent = ("  " * (depth.get(id(row), 0) - 1) + "└ ") if depth.get(id(row), 0) > 0 else ""
+        lines.append(f"{number}. {indent}{line(view, row, kind)}")
     total = table.get("total")
     if view == "pod":
         totals = table.get("lists") or {}

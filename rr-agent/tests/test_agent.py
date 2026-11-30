@@ -144,11 +144,23 @@ class AgentTests(unittest.TestCase):
         self.assertIn("MEDIUM", result["message"])
 
     def test_model_payload_excludes_host_paths(self):
-        data = safe_model_data({"path": "/data/private/core", "rows": [{"evidence_id": "D-1", "note": "/home/ubuntu/run/file"}], "api_key": "secret"})
+        from agent.router import set_local_roots
+        set_local_roots(["/data/private", "/home/ubuntu"])
+        try:
+            data = safe_model_data({"path": "/data/private/core", "case_file": "/elsewhere/case.json",
+                                    "rows": [{"evidence_id": "D-1", "note": "/home/ubuntu/run/file",
+                                              "exe_path": "/tmp/.perfcc", "path_or_uri": "/api/kernels/execute"}],
+                                    "api_key": "secret"})
+        finally:
+            set_local_roots(())
         encoded = json.dumps(data)
         self.assertNotIn("/data/private", encoded)
         self.assertNotIn("/home/ubuntu", encoded)
+        self.assertNotIn("/elsewhere", encoded)
         self.assertNotIn("secret", encoded)
+        # Paths observed inside the dump are the evidence: the model sees them.
+        self.assertIn("/tmp/.perfcc", encoded)
+        self.assertIn("/api/kernels/execute", encoded)
 
     def test_ollama_must_stay_loopback(self):
         with self.assertRaises(ValueError):
