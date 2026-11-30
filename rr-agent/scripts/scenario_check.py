@@ -7,6 +7,8 @@ the target pod, drift and memfd counts, summary counts. It also records how
 long each stage took (agent.timings: router, tool choice, rrudrok, CodeAct).
 
     python scripts/scenario_check.py --config config.bench.toml --run RUN_ID --out scenario.json
+    python scripts/scenario_check.py ... --set rs04     # follow-ups found on the RS04 dump (12-01)
+
 
 Read-only: no new analysis, no external IOC lookup, no cleanup is approved.
 """
@@ -50,6 +52,7 @@ def truth(service: Service, run_id: str) -> dict:
         "sessions": len(rows("sessions")),
         "secrets": len(rows("secrets")),
         "timeline": len(rows("timeline")),
+        "chains": len(rows("chains")),
         "counts": summary.get("counts", {}) if isinstance(summary, dict) else {},
         "status": summary.get("overall_status") if isinstance(summary, dict) else None,
         "runs": len(service.list_runs()["runs"]),
@@ -104,12 +107,33 @@ def scenarios(t: dict) -> list[dict]:
     ]
 
 
+def rs04(t: dict) -> list[dict]:
+    """Follow-up questions that went wrong on the RS04 (pyloose → perfctl) dump, 12-01."""
+    has = lambda *parts: (lambda text, agent: all(p in text for p in parts))  # noqa: E731
+    lacks = lambda *parts: (lambda text, agent: not any(p in text for p in parts))  # noqa: E731
+    return [
+        {"q": "memfd 흔적 있어?", "before": "/pod", "checks": [("memfd 개수", has(f"변조 흔적 {t['memfd']}건"))]},
+        {"q": "변조 흔적 전체 보여 줘", "checks": [("앞 질문의 memfd 조건이 따라오지 않음", has(f"변조 흔적 {t['drift']}건"))]},
+        {"q": "타임라인 보여 줘", "checks": [("종류 조건 없이 전체", has(f"타임라인 이벤트 {t['timeline']}건"))]},
+        {"q": "연결 근거 보여 줘", "checks": [("chains 화면", has(f"연결 근거 {t['chains']}건"))]},
+        {"q": "httpd로 이름을 바꾼 프로세스 보여 줘", "checks": [("위장 줄", has("identity_mismatch")),
+                                                         ("경로가 가려지지 않음", lacks("[PATH]"))]},
+        {"q": "공개 IOC 뭐 있어? 외부 조회 말고", "checks": [("run 전체를 훑음", has("훑은 결과(run 전체)")),
+                                                       ("모델 없이", lambda text, agent: True)]},
+        {"q": "공격 기법 보여 줘", "checks": [("화면이나 버전 안내", lambda text, agent: "공격 기법" in text or "rrudrok 버전" in text)]},
+        {"q": "수상한 프로세스가 뭐고 그게 어떤 변조 흔적이랑 이어지는지 엮어서 봐 줘",
+         "checks": [("세션이 끝나지 않음", lambda text, agent: True)]},
+        {"q": "분석 목록 보여 줘", "checks": [("앞 질문 뒤에도 계속 답함", has("분석 실행 목록"))]},
+    ]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--run", required=True)
     parser.add_argument("--out", type=Path, default=Path("scenario.json"))
     parser.add_argument("--only", type=int, nargs="*", help="scenario numbers (1-based) to run")
+    parser.add_argument("--set", choices=("base", "rs04"), default="base")
     args = parser.parse_args(argv)
 
     service = Service.from_config(args.config)
@@ -124,7 +148,7 @@ def main(argv=None):
     agent.handle("/use " + args.run)
 
     rows = []
-    for number, item in enumerate(scenarios(t), 1):
+    for number, item in enumerate((rs04 if args.set == "rs04" else scenarios)(t), 1):
         if args.only and number not in args.only:
             continue
         if item.get("before"):
@@ -146,6 +170,7 @@ def main(argv=None):
             checks.append({"check": label, "ok": ok})
         plan = agent.query_plan or {}
         row = {"n": number, "question": item["q"], "seconds": seconds, "status": result.get("status"),
+               "adjusted": result.get("adjusted"),
                "route": agent.state.get("route"), "need": plan.get("need"), "mode": plan.get("mode"),
                "screens": plan.get("screens"), "answer_node": result.get("answer_node"),
                "timings": agent.timings, "checks": checks, "message": text[:3000]}

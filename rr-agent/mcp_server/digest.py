@@ -123,8 +123,42 @@ def pod_rank(row: dict) -> tuple:
     return (dumps <= 0, live <= 0, "dead" in state or "residual" in state, not row.get("pod_name"))
 
 
+def _pid_of(row):
+    proc = row.get("process") if isinstance(row, dict) and isinstance(row.get("process"), dict) else row
+    return (proc.get("host_pid"), proc.get("ppid")) if isinstance(proc, dict) else (None, None)
+
+
+def tree_order(rows: list) -> list:
+    """Processes parent first, children under it (by PID): a lineage, not a flat list.
+
+    Rows whose parent is not in the list start a new branch (12-01 RS04: "계보"
+    showed processes without their parents)."""
+    pids = {_pid_of(r)[0] for r in rows}
+    children = {}
+    roots = []
+    for row in rows:
+        pid, ppid = _pid_of(row)
+        (children.setdefault(ppid, []) if ppid in pids and ppid != pid else roots).append(row)
+    key = lambda r: (_pid_of(r)[0] if type(_pid_of(r)[0]) is int else 1 << 62)  # noqa: E731
+    out, seen = [], set()
+
+    def walk(row):
+        if id(row) in seen:
+            return
+        seen.add(id(row))
+        out.append(row)
+        for child in sorted(children.get(_pid_of(row)[0], []), key=key):
+            walk(child)
+    for row in sorted(roots, key=key):
+        walk(row)
+    out.extend(r for r in rows if id(r) not in seen)  # a PID cycle: keep every row
+    return out
+
+
 def order(view: str, rows: list) -> list:
     """Important rows first, so the first page shows them. Stable otherwise."""
+    if view == "processes":
+        return tree_order(rows)
     if view == "pods":
         return sorted(rows, key=lambda row: pod_rank(row) if isinstance(row, dict) else (True,) * 4)
     return rows
@@ -144,6 +178,8 @@ def summarize(view: str, data, selector: dict | None = None) -> dict:
             return _nodes(data)
         if view == "diff" and isinstance(data, dict):
             return _diff(data)
+        if view == "attack" and isinstance(data, list):
+            return _attack(data)
         if isinstance(data, list):
             return _list(view, data)
         if isinstance(data, dict):
@@ -166,6 +202,12 @@ def _list(view, rows):
         out["with_dumps"] = sum(1 for r in rows if isinstance(r, dict) and type(r.get("target_dump_count")) is int and r["target_dump_count"] > 0)
         out["live"] = sum(1 for r in rows if isinstance(r, dict) and type(r.get("live_proc_count")) is int and r["live_proc_count"] > 0)
         out["unnamed"] = sum(1 for r in rows if isinstance(r, dict) and not r.get("pod_name"))
+        # Pods from earlier experiments on the same nodes stay in kernel memory
+        # (12-01 RS04: 32 dead pods from other namespaces); the namespace
+        # breakdown shows that at a glance.
+        namespaces = _count(_text(r.get("pod_namespace"), 63) or "(네임스페이스 미상)" for r in rows if isinstance(r, dict))
+        if len(namespaces) > 1:
+            out["namespaces"] = namespaces
         names = Counter(pod_label(r) for r in rows if isinstance(r, dict) and r.get("pod_name"))
         repeated = {name: n for name, n in names.items() if name and n > 1}
         if repeated:
@@ -187,14 +229,24 @@ def _summary(data):
     engines = data.get("engines") if isinstance(data.get("engines"), list) else []
     if engines:
         out["engines"] = _count(_text(e.get("status"), 30) for e in engines if isinstance(e, dict))
-        trouble = [_text(e.get("engine_name"), 40) for e in engines
-                   if isinstance(e, dict) and str(e.get("status") or "").lower() not in ("ok", "complete", "completed", "success")]
+        trouble = []
+        for e in engines:
+            if not isinstance(e, dict) or str(e.get("status") or "").lower() in ("ok", "complete", "completed", "success"):
+                continue
+            name = _text(e.get("engine_name"), 40)
+            if name:
+                item = {"name": name, "status": _text(e.get("status"), 30)}
+                for key in ("error_count", "warning_count"):
+                    if type(e.get(key)) is int and e[key] > 0:
+                        item[key] = e[key]
+                trouble.append(item)
         if trouble:
-            out["engines_not_ok"] = [t for t in trouble if t][:TOP]
+            out["engines_not_ok"] = trouble[:TOP]
     windows = data.get("capture_windows") if isinstance(data.get("capture_windows"), list) else []
     if windows:
         out["capture"] = [{"node": _text(w.get("node_name"), 60), "started": _text(w.get("started"), 40),
-                           "finished": _text(w.get("finished"), 40)} for w in windows[:4] if isinstance(w, dict)]
+                           "finished": _text(w.get("finished"), 40), "clock": _text(w.get("clock_domain"), 30)}
+                          for w in windows[:4] if isinstance(w, dict)]
     return out
 
 
@@ -251,6 +303,30 @@ def _pod(data, section):
     return out
 
 
+def technique_label(row) -> str | None:
+    """T1036.005 Match Legitimate Name, from an attack row."""
+    tech = row.get("technique") if isinstance(row, dict) else None
+    if not isinstance(tech, dict):
+        return _text(row.get("technique_id"), 20) if isinstance(row, dict) else None
+    return " ".join(t for t in (_text(tech.get("id"), 20), _text(tech.get("name"), 60)) if t) or None
+
+
+def _attack(rows):
+    out = {"total": len(rows)}
+    groups = {}
+    statuses = [_text(r.get("status"), 30) for r in rows if isinstance(r, dict)]
+    if any(statuses):
+        groups["status"] = _count(statuses)
+    techniques = [technique_label(r) for r in rows if isinstance(r, dict)]
+    if any(techniques):
+        groups["technique"] = _count(techniques)
+    if groups:
+        out["groups"] = groups
+    if rows:
+        out["by_pod"] = _rows_by_pod(rows, "attack")
+    return out
+
+
 def _between(data):
     relations = data.get("relations") if isinstance(data.get("relations"), list) else []
     out = {"total": len(relations)}
@@ -297,7 +373,7 @@ def page(view: str, data, offset: int, limit: int):
         out = {}
         for key, value in data.items():
             if isinstance(value, list):
-                out[key] = value[offset:offset + limit]
+                out[key] = order(key, value)[offset:offset + limit]
             elif isinstance(value, dict) and view == "pod":
                 out[key] = {k: (v[offset:offset + limit] if isinstance(v, list) else v) for k, v in value.items()}
             else:

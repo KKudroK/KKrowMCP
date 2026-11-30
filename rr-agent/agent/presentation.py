@@ -9,7 +9,7 @@ import math
 import re
 
 from mcp_server.shaping import SENSITIVE, redact
-from .router import safe_text
+from .router import safe_evidence, safe_text
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$")
 _EVIDENCE = re.compile(r"^(?:E-[a-f0-9]{16}|[DCS]-[A-Za-z0-9_-]+)$")
@@ -23,7 +23,7 @@ _VIEWS = {"summary": "전체 요약", "nodes": "노드", "requests": "요청", "
           "share-host": "호스트 공유", "pods": "파드 목록", "diff": "레플리카 비교",
           "pod": "파드 상세", "between": "통신", "chains": "연결 근거",
           "sessions": "세션", "drift": "변조 관측", "secrets": "비밀정보 메타데이터",
-          "timeline": "타임라인"}
+          "timeline": "타임라인", "attack": "공격 기법(ATT&CK)"}
 _SAFE_METADATA = {"process_key", "object_key", "thread_key", "container_key",
                   "key_sha256", "key_label", "secret_id", "token_id", "secrets",
                   "payload_hash_verified"}
@@ -62,7 +62,7 @@ def _value(value):
         return str(value) if math.isfinite(value) else "유효하지 않은 숫자"
     if isinstance(value, str):
         # Values are quoted as observations, never presented as instructions.
-        text = re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", safe_text(redact(value)))
+        text = re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", safe_evidence(redact(value)))
         text = " ".join(text.split())
         if text.startswith(("{", "[")) and text not in {"[REDACTED]", "[PATH]"}:
             return "(구조화된 문자열 생략)"
@@ -166,12 +166,28 @@ def _ioc_value(item):
     return text, _IOC_LABELS.get(item.get("type"), "기타")
 
 
-def render_ioc_items(items: list) -> str:
-    """Indicators extracted locally from stored evidence (nothing was sent out)."""
+_IOC_VIEWS = {"between": "통신 관계", "sessions": "세션", "requests": "Go HTTP 요청", "chains": "연결 근거",
+              "drift": "변조 흔적", "timeline": "타임라인"}
+
+
+def render_ioc_items(items: list, result: dict | None = None) -> str:
+    """Indicators extracted locally (nothing was sent out). Code-written, no model (12-01: 86 s)."""
+    result = result if isinstance(result, dict) else {}
+    scanned = [_IOC_VIEWS.get(v, v) for v in result.get("scanned") or [] if isinstance(v, str)]
+    failed = [_IOC_VIEWS.get(v, v) for v in result.get("failed") or [] if isinstance(v, str)]
+    lines = []
+    if scanned:
+        lines.append("훑은 결과(run 전체): " + ", ".join(scanned))
+    if failed:
+        lines.append("읽지 못한 결과: " + ", ".join(failed) + " — 이 부분은 확인하지 못했습니다.")
+    count = result.get("private_ip_count")
+    if type(count) is int and count > 0:
+        examples = [k for k in (result.get("private_ips") or {}) if isinstance(k, str) and re.fullmatch(r"[0-9.]{7,15}", k)][:5]
+        lines.append(f"내부·사설 IP {count}개는 외부 조회 대상이 아닙니다" + (f" (예: {', '.join(examples)})" if examples else "") + ".")
     if not items:
-        return ("외부 조회에 쓸 공개 지표가 없습니다. 통신·세션 같은 결과를 먼저 조회하면 "
-                "그 안의 공개 IP·도메인·해시를 찾습니다.")
-    lines = [f"관측된 공개 지표: {len(items)}개 (아직 외부로 보내지 않았습니다)"]
+        lines.insert(0, "외부 조회에 쓸 공개 지표(공인 IP·도메인·해시)가 없습니다.")
+        return "\n".join(lines)
+    lines.insert(0, f"관측된 공개 지표: {len(items)}개 (아직 외부로 보내지 않았습니다)")
     for number, item in enumerate(items[:30], 1):
         value, label = _ioc_value(item)
         refs = item.get("evidence_ids") if isinstance(item, dict) and isinstance(item.get("evidence_ids"), list) else []
@@ -311,6 +327,22 @@ def _case_state(entry: dict) -> str:
     return " · ".join(parts)
 
 
+def last_stage(tail) -> str | None:
+    """The last non-empty line of the analyzer log, masked and shortened."""
+    if not isinstance(tail, str):
+        return None
+    for raw in reversed(re.split(r"[\r\n]+", tail)):
+        text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", raw)
+        text = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", safe_text(redact(text))).split())
+        if text:
+            return text if len(text) <= 120 else text[:119] + "…"
+    return None
+
+
+def status_label(status) -> str:
+    return _status(status)
+
+
 def render_result(result: dict) -> str | None:
     """Return a human view for known shapes; leave existing messages/approvals alone."""
     if not isinstance(result, dict) or result.get("message") or result.get("status") == "approval_required":
@@ -408,12 +440,19 @@ def render_result(result: dict) -> str | None:
         if isinstance(result.get("results"), list):
             return render_iocs(result["results"])
         if isinstance(result.get("items"), list) and "run_id" in result:
-            return render_ioc_items(result["items"])
+            return render_ioc_items(result["items"], result)
     if status == "existing_run" and isinstance(result.get("run"), dict):
         run = result["run"]
         return f"기존 분석 실행을 사용합니다: {_name(run.get('run_id'))} ({_status(run.get('status'))})"
     if status in _STATUSES and "run_id" in result:
-        return f"분석 {_name(result['run_id'])}: {_status(status)}"
+        text = f"분석 {_name(result['run_id'])}: {_status(status)}"
+        stage = last_stage(result.get("log_tail"))
+        if stage and status in {"starting", "started", "running", "failed", "interrupted"}:
+            # 12-01: only "진행 중" was shown; the analyzer's own last log line says where it is.
+            text += f"\n지금 단계(분석기 로그 마지막 줄): {stage}"
+        if status == "failed" and type(result.get("exit_code")) is int:
+            text += f"\n종료 코드 {result['exit_code']}"
+        return text
     if status == "not_ready":
         return f"분석 결과를 아직 조회할 수 없습니다. 작업 상태: {_status(result.get('job_status'))}"
     if status in {"denied", "cancelled", "expired"}:

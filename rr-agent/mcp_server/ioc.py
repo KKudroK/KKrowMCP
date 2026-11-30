@@ -69,6 +69,31 @@ def normalize_item(item: Mapping[str, Any]) -> dict[str, str]:
     return {"type": str(kind), "value": clean}
 
 
+def private_ips(value: Any) -> list[str]:
+    """Internal addresses seen in a result (not sent anywhere): said, so "none public" is not read as "none"."""
+    seen: list[str] = []
+
+    def visit(node: Any, field: str) -> None:
+        if _SECRET_KEY.search(field):
+            return
+        if isinstance(node, dict):
+            for key, item in node.items():
+                visit(item, str(key))
+        elif isinstance(node, list):
+            for item in node:
+                visit(item, field)
+        elif isinstance(node, str) and len(node) <= 65536:
+            for match in _IPV4.finditer(node):
+                try:
+                    address = ipaddress.ip_address(match.group())
+                except ValueError:
+                    continue
+                if not address.is_global and not address.is_loopback and not address.is_unspecified:
+                    seen.append(str(address))
+    visit(value, "")
+    return seen
+
+
 def extract_iocs(evidence: list[dict]) -> list[dict]:
     """Extract from evidence payloads, excluding result hashes and secret fields."""
     found: dict[tuple[str, str], set[str]] = {}

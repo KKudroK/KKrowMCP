@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import json
 
-from ..manual import KINDS, MAX_SCREENS, NEEDS, POD_SECTIONS, QUERY_VIEWS, VIEWS
+from ..manual import KIND_WORDS, KINDS, MAX_SCREENS, NEEDS, POD_SECTIONS, QUERY_VIEWS, VIEW_WORDS, VIEWS
 from ..router import NO_VIEW, ModelError, RouteDecision
 
 SHOW, INVESTIGATE = NEEDS
@@ -86,6 +86,71 @@ def parse_plan(raw: str) -> dict:
         # One command has nothing to follow or combine: show it as it is.
         plan.update(need=SHOW, mode="fixed", asked=INVESTIGATE)
     return plan
+
+
+def _names(text: str, kind: str) -> bool:
+    return any(word in text for word in (kind.lower(), *KIND_WORDS.get(kind, ())))
+
+
+def _query_named(query: str, text: str) -> bool:
+    """The search word came from the question (or a word of it did)."""
+    query = query.lower()
+    return query in text or any(len(word) >= 3 and word in text for word in query.replace("/", " ").split())
+
+
+# A pod section that already shows what a screen title names (pod-focused questions).
+_SECTION_FOR = {"chains": "chains", "drift": "drift", "sessions": "sessions", "secrets": "secrets", "between": "net"}
+
+
+def ground(plan: dict, question: str) -> dict:
+    """Keep the plan to what the question says; note every change.
+
+    Code does not choose the need. It removes a kind or a search word the
+    question never said (the memo's last screen leaked memfd_fileless into
+    "변조 흔적 전체 보여 줘"), fills in a kind the question names in its own
+    words when the model left it out ("httpd로 이름을 바꾼" → identity_mismatch),
+    and adds the screen whose title the question names when the model chose
+    another ("연결 근거" → chains, not between). 12-01 RS04 run."""
+    text = (question or "").lower()
+    changes = []
+    screens = []
+    for screen in plan["screens"]:
+        screen = dict(screen)
+        kind = screen.get("kind")
+        if kind and not _names(text, kind):
+            screen.pop("kind")
+            changes.append(f"질문에 없는 종류 조건(kind={kind})은 빼고 조회")
+        query = screen.get("query")
+        if query and not _query_named(query, text):
+            screen.pop("query")
+            changes.append(f"질문에 없는 검색어({query})는 빼고 조회")
+        if screen["view"] in KINDS and "kind" not in screen:
+            named = [k for k in KINDS[screen["view"]] if _names(text, k)]
+            if len(named) == 1:
+                screen["kind"] = named[0]
+                changes.append(f"질문의 표현으로 종류 지정(kind={named[0]})")
+        if screen not in screens:
+            screens.append(screen)
+    named_views = [view for view, words in VIEW_WORDS.items() if any(word in text for word in words)]
+    if len(named_views) == 1:
+        wanted = named_views[0]
+        covered = any(s["view"] == wanted or (s["view"] == "pod" and s.get("section") == _SECTION_FOR.get(wanted))
+                      for s in screens)
+        if not covered:
+            new = {"view": wanted}
+            named = [k for k in KINDS.get(wanted, ()) if _names(text, k)]
+            if len(named) == 1:
+                new["kind"] = named[0]
+            if len(screens) == 1:
+                changes.append(f"질문이 말한 화면으로 바꿈({screens[0]['view']} → {wanted})")
+                screens = [new]
+            else:
+                changes.append(f"질문이 말한 화면 추가({wanted})")
+                screens = [new, *screens][:MAX_SCREENS]
+    grounded = dict(plan, screens=screens)
+    if changes:
+        grounded["adjusted"] = changes
+    return grounded
 
 
 def describe(screen: dict) -> str:
@@ -152,7 +217,8 @@ def run(agent, decision):
     if callable(step):
         step("분석기 명령 고르는 중 (모델)")
     try:
-        plan = pick(agent.model, _base_messages(agent), request(agent.state, matched))
+        plan = ground(pick(agent.model, _base_messages(agent), request(agent.state, matched)),
+                      agent.state.get("question", ""))
     except ModelError:
         raise  # the model is unavailable; CodeAct would fail the same way
     except (ValueError, TypeError, KeyError):
@@ -172,6 +238,7 @@ def run(agent, decision):
     screens = plan["screens"]
     first = screens[0]
     _record(agent, decision, "fixed", first["view"], {key: first[key] for key in SELECTORS if first.get(key)})
-    if len(screens) == 1:
-        return query_fixed.run(agent, decision)
-    return query_fixed.run_screens(agent, screens)
+    result = query_fixed.run(agent, decision) if len(screens) == 1 else query_fixed.run_screens(agent, screens)
+    if plan.get("adjusted") and result.get("status") == "ok":
+        result = dict(result, adjusted=plan["adjusted"])
+    return result
