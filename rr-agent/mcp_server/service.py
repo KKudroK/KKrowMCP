@@ -313,8 +313,10 @@ class Service:
             full=self.cli.show(path,view,limit=limit,offset=offset,**kwargs)
             shown=page(view,full,0,limit)
             table={**summarize(view,full,selector),"partial":True}
-        if (kwargs.get("kind") or kwargs.get("query")) and table.get("total")==0:
-            # "memfd 있어?" → 0: say how many there are without the condition.
+        if (kwargs.get("kind") or kwargs.get("query")) and isinstance(full,list):
+            # How many without the condition: "memfd 있어?" → 0 of 16, and a
+            # kind the question did not ask for (11-30 EC2: "타임라인 보여 줘"
+            # got kind=sandbox, 2 of 76) shows its whole count beside it.
             try:
                 base=self.cli.show(path,view,limit=1,offset=0,all=True,**{k:v for k,v in kwargs.items() if k not in ("kind","query")})
                 if isinstance(base,list):table["unfiltered_total"]=len(base)

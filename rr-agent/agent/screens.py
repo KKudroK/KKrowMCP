@@ -277,6 +277,9 @@ def digest_lines(view: str, table: dict) -> list[str]:
         return [" · ".join(parts)] if parts else []
     if "total" in table:
         lines.append(_count_line(view, table))
+        whole = table.get("unfiltered_total")
+        if type(whole) is int and type(table.get("total")) is int and whole != table["total"] and table["total"] > 0:
+            lines.append(f"조건 없이 보면 {COUNT_NAMES.get(view, TITLES.get(view, '결과'))} {whole}{UNITS.get(view, '건')}입니다.")
     lines.extend(_groups(table.get("groups")))
     extra = []
     if view == "pods":
