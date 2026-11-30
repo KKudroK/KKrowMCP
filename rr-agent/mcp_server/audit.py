@@ -19,6 +19,9 @@ class AuditStore:
             CREATE TABLE IF NOT EXISTS evidence(id TEXT PRIMARY KEY, run_id TEXT NOT NULL, record TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS iocs(run_id TEXT PRIMARY KEY, record TEXT NOT NULL);
             """)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(audit)")}
+            if "elapsed_ms" not in columns:  # databases created before durations were kept
+                db.execute("ALTER TABLE audit ADD COLUMN elapsed_ms INTEGER")
         try:
             path.chmod(0o600)
         except OSError:
@@ -33,9 +36,10 @@ class AuditStore:
         finally:
             connection.close()
 
-    def record(self, tool: str, arguments: dict, result, *, status="ok", code=None):
+    def record(self, tool: str, arguments: dict, result, *, status="ok", code=None, elapsed_ms=None):
+        elapsed = elapsed_ms if type(elapsed_ms) is int and elapsed_ms >= 0 else None
         with self.connect() as db:
-            db.execute("INSERT INTO audit(at,run_id,tool,arguments,result_hash,status,code) VALUES(?,?,?,?,?,?,?)",(time.time(), arguments.get("run_id"), tool, canonical(redact(arguments,self.roots)).decode(),digest(result),status,redact(code,self.roots) if code else None))
+            db.execute("INSERT INTO audit(at,run_id,tool,arguments,result_hash,status,code,elapsed_ms) VALUES(?,?,?,?,?,?,?,?)",(time.time(), arguments.get("run_id"), tool, canonical(redact(arguments,self.roots)).decode(),digest(result),status,redact(code,self.roots) if code else None,elapsed))
 
     def save_evidence(self, evidence: dict):
         with self.connect() as db:

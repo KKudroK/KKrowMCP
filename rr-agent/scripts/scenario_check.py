@@ -1,0 +1,157 @@
+"""End-to-end check on a real run: ask the agent, compare its numbers with rrudrok.
+
+Router evaluations (evaluate_router.py) only score where a question goes. This
+script runs whole questions the way an analyst asks them, on the server, and
+checks the text the analyst would read against rrudrok's own JSON: pod count,
+the target pod, drift and memfd counts, summary counts. It also records how
+long each stage took (agent.timings: router, tool choice, rrudrok, CodeAct).
+
+    python scripts/scenario_check.py --config config.bench.toml --run RUN_ID --out scenario.json
+
+Read-only: no new analysis, no external IOC lookup, no cleanup is approved.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from agent import InvestigationAgent  # noqa: E402
+from mcp_server.digest import order, pod_label  # noqa: E402
+from mcp_server.service import Service  # noqa: E402
+
+
+def truth(service: Service, run_id: str) -> dict:
+    """Counts straight from rrudrok --json --all, without the agent."""
+    path = service._run(run_id)
+    cli = service.cli
+
+    def rows(view, **kw):
+        value = cli.show(path, view, limit=1, offset=0, all=True, **kw)
+        return value if isinstance(value, list) else []
+
+    pods = order("pods", rows("pods"))
+    summary = cli.show(path, "summary", limit=1, offset=0)
+    drift = rows("drift")
+    out = {
+        "pods": len(pods),
+        "pod_states": dict(Counter(str(p.get("state")) for p in pods)),
+        "first_pod": {"label": pod_label(pods[0]), "uid": pods[0].get("pod_uid"), "state": pods[0].get("state"),
+                      "dumps": pods[0].get("target_dump_count"), "name": pods[0].get("pod_name")} if pods else None,
+        "second_pod": {"label": pod_label(pods[1]), "uid": pods[1].get("pod_uid")} if len(pods) > 1 else None,
+        "drift": len(drift),
+        "drift_kinds": dict(Counter(str(d.get("drift_kind")) for d in drift)),
+        "memfd": len(rows("drift", kind="memfd_fileless")),
+        "sessions": len(rows("sessions")),
+        "secrets": len(rows("secrets")),
+        "timeline": len(rows("timeline")),
+        "counts": summary.get("counts", {}) if isinstance(summary, dict) else {},
+        "status": summary.get("overall_status") if isinstance(summary, dict) else None,
+        "runs": len(service.list_runs()["runs"]),
+    }
+    return out
+
+
+def scenarios(t: dict) -> list[dict]:
+    """(question, checks). Each check: (description, function of the reply text and agent)."""
+    first = t["first_pod"] or {}
+    second = t["second_pod"] or {}
+    name = first.get("name") or "victim"
+    has = lambda *parts: (lambda text, agent: all(p in text for p in parts))  # noqa: E731
+    lacks = lambda *parts: (lambda text, agent: not any(p in text for p in parts))  # noqa: E731
+    counts = t["counts"]
+    return [
+        {"q": "분석 목록 보여 줘", "checks": [("run 목록(list_runs)", has(f"분석 실행 목록: {t['runs']}건"))]},
+        {"q": "덤프 뭐 있어?", "checks": [("덤프 목록", has("등록된 덤프 입력")), ("고정 문구 없음", lacks("원본 입력 검사 전"))]},
+        {"q": "전체 요약 보여 줘", "checks": [
+            ("분석 상태", has(f"분석 상태: {t['status']}")),
+            ("파드·프로세스 수", has(f"파드 {counts.get('pods')}", f"프로세스 {counts.get('processes')}")),
+            ("세션·비밀정보 수", has(f"비밀정보 {counts.get('secrets')}", f"세션 버퍼 {counts.get('session_buffers')}"))]},
+        {"q": "파드 목록 보여 줘", "checks": [
+            ("파드 수", has(f"파드 {t['pods']}개")),
+            ("1번이 덤프 있는 파드", has(f"1. {first.get('label')} · {first.get('state')}")),
+            ("'모두' 일반화 없음", lacks("모두 dead", "모든 파드"))]},
+        {"q": "두 번째 파드 자세히 보여 줘", "checks": [
+            ("#2 파드 선택", lambda text, agent: agent.state["focus"].get("pod") == second.get("uid")),
+            ("파드 상세", has("파드 상세"))]},
+        {"q": f"{name} 파드가 누구랑 통신했어?", "checks": [
+            ("같은 이름이어도 되묻지 않음", lacks("여러 개입니다")),
+            ("바이트 수만 나오지 않음", lacks("bytes_total")),
+            ("덤프 있는 파드를 봄", lambda text, agent: agent.state["focus"].get("pod") == first.get("uid")),
+            ("통신 화면", has("통신"))]},
+        {"q": "memfd 흔적 있어?", "checks": [
+            ("memfd 개수", has(f"변조 흔적 {t['memfd']}건")),
+            ("CodeAct 없이", lambda text, agent: (agent.query_plan or {}).get("mode") == "fixed")]},
+        {"q": "변조 흔적 보여 줘", "checks": [("변조 흔적 수", has(f"변조 흔적 {t['drift']}건"))]},
+        {"q": "세션 몇 개야?", "checks": [("세션 수", has(f"세션 {t['sessions']}건"))]},
+        {"q": "비밀정보 종류별로 몇 개야?", "checks": [("비밀정보 수", has(f"비밀정보 {t['secrets']}건"))]},
+        {"q": "타임라인 보여 줘", "checks": [("이벤트 수", has(f"타임라인 이벤트 {t['timeline']}건"))]},
+        {"q": "감사 기록 보여 줘", "checks": [("명령·시간 표시", has("결과 조회 ("))]},
+        {"q": "점심 뭐 먹지?", "checks": [("범위 밖 안내", has("덤프 분석과 분석 서버 관리만"))]},
+        {"q": f"{name} 파드 프로세스 보여 줘", "checks": [("프로세스 화면", has("파드 상세", "프로세스"))]},
+        {"q": f"{name} 파드에서 수상한 프로세스가 뭐고 그게 어떤 변조 흔적이랑 이어지는지 엮어서 봐 줘",
+         "checks": [("오류 없이 끝남", lambda text, agent: "요청을 처리하지 못했습니다" not in text)]},
+    ]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--run", required=True)
+    parser.add_argument("--out", type=Path, default=Path("scenario.json"))
+    parser.add_argument("--only", type=int, nargs="*", help="scenario numbers (1-based) to run")
+    args = parser.parse_args(argv)
+
+    service = Service.from_config(args.config)
+    t = truth(service, args.run)
+    print("rrudrok 원본:", json.dumps({k: t[k] for k in ("pods", "pod_states", "drift", "memfd", "sessions", "secrets", "timeline")},
+                                     ensure_ascii=False), flush=True)
+    agent = InvestigationAgent(service)
+    started = time.monotonic()
+    agent.warm_up()
+    print(f"모델 준비 {time.monotonic() - started:.0f}초", flush=True)
+    agent.progress = lambda text: print(f"    · {text}", flush=True)
+    agent.handle("/use " + args.run)
+
+    rows = []
+    for number, item in enumerate(scenarios(t), 1):
+        if args.only and number not in args.only:
+            continue
+        print(f"\n[{number}] {item['q']}", flush=True)
+        began = time.monotonic()
+        try:
+            result = agent.handle(item["q"])
+            text = result.get("message") or ""
+        except Exception as exc:  # recorded, not hidden
+            result, text = {"status": "exception", "error": repr(exc)}, ""
+        seconds = round(time.monotonic() - began, 1)
+        checks = []
+        for label, check in item["checks"]:
+            try:
+                ok = bool(check(text, agent))
+            except Exception:
+                ok = False
+            checks.append({"check": label, "ok": ok})
+        plan = agent.query_plan or {}
+        row = {"n": number, "question": item["q"], "seconds": seconds, "status": result.get("status"),
+               "route": agent.state.get("route"), "need": plan.get("need"), "mode": plan.get("mode"),
+               "screens": plan.get("screens"), "answer_node": result.get("answer_node"),
+               "timings": agent.timings, "checks": checks, "message": text[:3000]}
+        rows.append(row)
+        verdict = "통과" if all(c["ok"] for c in checks) else "실패: " + ", ".join(c["check"] for c in checks if not c["ok"])
+        print(f"  → {seconds}초 · {row['route']} · {plan.get('need') or '-'} · {verdict}", flush=True)
+        print("  " + "\n  ".join(text.splitlines()[:8]), flush=True)
+        args.out.write_text(json.dumps({"truth": t, "rows": rows}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    passed = sum(all(c["ok"] for c in r["checks"]) for r in rows)
+    print(f"\n통과 {passed}/{len(rows)} · 평균 {sum(r['seconds'] for r in rows) / max(1, len(rows)):.1f}초 · 결과 {args.out}")
+    return 0 if passed == len(rows) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

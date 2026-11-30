@@ -38,9 +38,17 @@ class ManualTests(unittest.TestCase):
         self.assertNotIn("결과 분석", _SYSTEM)
         self.assertNotIn("분석", request({"run_id": "r1", "focus": {}}))
 
-    def test_need_is_chosen_before_the_screens(self):
-        self.assertEqual(list(schema()["properties"]), ["need", "screens"])
+    def test_commands_are_chosen_before_the_need(self):
+        self.assertEqual(list(schema()["properties"]), ["screens", "need"])
+        self.assertEqual(schema()["required"], ["screens", "need"])
         self.assertEqual(schema()["properties"]["screens"]["maxItems"], manual.MAX_SCREENS)
+
+    def test_one_command_is_shown_not_investigated(self):
+        # 11-29 EC2: "memfd 흔적 있어?" → investigate with one screen → CodeAct 5 min.
+        plan = parse_plan('{"screens":[{"view":"drift","kind":"memfd_fileless"}],"need":"investigate"}')
+        self.assertEqual((plan["need"], plan["mode"]), ("show", "fixed"))
+        plan = parse_plan('{"screens":[{"view":"drift"},{"view":"timeline"}],"need":"investigate"}')
+        self.assertEqual((plan["need"], plan["mode"]), ("investigate", "codeact"))
 
     def test_plan_keeps_only_selectors_each_screen_accepts(self):
         plan = parse_plan('{"need":"show","screens":[{"view":"drift","kind":"memfd_fileless","query":"python","section":"tree"},'
@@ -51,6 +59,8 @@ class ManualTests(unittest.TestCase):
         self.assertEqual(describe(plan["screens"][1]), "pod(section=tree)")
         plan = parse_plan('{"need":"investigate","screens":[{"view":"drift"},{"view":"drift"},{"view":"timeline"}]}')
         self.assertEqual(plan, {"need": "investigate", "mode": "codeact", "screens": [{"view": "drift"}, {"view": "timeline"}]})
+        plan = parse_plan('{"need":"investigate","screens":[{"view":"drift"},{"view":"drift"}]}')
+        self.assertEqual(plan, {"need": "show", "mode": "fixed", "screens": [{"view": "drift"}], "asked": "investigate"})
         for raw in ('{"need":"show","screens":[{"view":"memory"}]}', '{"need":"maybe","screens":[{"view":"pods"}]}',
                     '{"need":"show","screens":[]}', '{"need":"show","screens":[{"view":"pods","x":1}]}',
                     '{"need":"show","screens":[{"view":"pods"}],"why":"x"}',

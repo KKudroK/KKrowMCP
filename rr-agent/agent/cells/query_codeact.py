@@ -8,6 +8,31 @@ from ..evidence import EvidenceValidationError, evidence_catalog, render_verifie
 from ..manual import VIEW_MANUAL
 
 
+# CodeAct starts from the planned screens' digests (counts of the whole result),
+# so a few steps are enough; on CPU each step is a model call of tens of seconds.
+STEPS = 4
+
+
+def _seen(seed, run_id):
+    """What the planned screens already showed: digest lines and the evidence catalog."""
+    from ..screens import TITLES, digest_lines
+    lines = []
+    for result in seed:
+        env = result.get("evidence") if isinstance(result, dict) else None
+        if not isinstance(env, dict):
+            continue
+        title = TITLES.get(env.get("view"), str(env.get("view")))
+        body = digest_lines(env.get("view"), env.get("digest") or {})
+        lines.append(f"[{env.get('id')}] {title}: " + " / ".join(body[:6]))
+    if not lines:
+        return ""
+    text = "미리 조회한 화면의 요약표(전체 결과를 코드가 센 값):\n" + "\n".join(lines)
+    catalog = evidence_catalog(seed, run_id)
+    if catalog:
+        text += "\n바로 고를 수 있는 근거: " + json.dumps(catalog, ensure_ascii=False)
+    return bounded_text(text, 2400)
+
+
 def _task(agent):
     """The analyst's question plus what the router and resolve step settled.
 
@@ -64,7 +89,8 @@ def _feedback_message(result, shaped, *, run_id=None):
     return message
 
 
-def run(agent, decision):
+def run(agent, decision, seed=None):
+    """seed: get_result results of the screens the tool choice planned, already run."""
     run_id = agent.state["run_id"]
     if not run_id:
         return agent.need_run()
@@ -111,7 +137,7 @@ def run(agent, decision):
         # The same view manual the router and the tool choice read (agent/manual.py).
         + VIEW_MANUAL + "\n"
         "Current run=" + run_id + "; focus=" + json.dumps(safe_model_data(agent.state["focus"])))},
-        {"role": "user", "content": _task(agent)}]
+        {"role": "user", "content": "\n".join(part for part in (_task(agent), _seen(seed or [], run_id)) if part)}]
     schema = {"type": "object", "additionalProperties": False, "required": ["kind", "code", "answer", "facts"],
               "properties": {"kind": {"type": "string", "enum": ["code", "final"]},
                              "code": {"type": "string"}, "answer": {"type": "string"},
@@ -119,10 +145,14 @@ def run(agent, decision):
                                  "additionalProperties": False, "required": ["evidence_id", "path"],
                                  "properties": {"evidence_id": {"type": "string"}, "path": {"type": "string"}}}}}}
     observations = []
-    tool_observations = []
+    # The planned screens count as observed evidence: a final facts selection
+    # may cite them on the first step.
+    tool_observations = [r for r in seed or [] if isinstance(r, dict) and r.get("status") == "ok" and agent._evidence_rows(r)]
     final_retry = False
     previous_execution = None
-    for step in range(cfg.max_iterations):
+    steps = min(cfg.max_iterations, STEPS)
+    for step in range(steps):
+        agent.step(f"CodeAct {step + 1}/{steps}: 다음 코드나 결론 고르는 중 (모델)")
         step_schema = {**schema, "properties": {**schema["properties"],
                        "kind": {"type": "string", "enum": ["code", "final"] if tool_observations else ["code"]}}}
         raw = agent.model.chat(messages, step_schema)
@@ -152,7 +182,7 @@ def run(agent, decision):
             agent.service.audit.record("codeact", {"run_id": run_id, "iteration": step + 1,
                 "phase": "final_validation"}, {"reason": reason,
                 "answer_hash": hashlib.sha256(raw.encode("utf-8")).hexdigest()}, status="rejected")
-            if tool_observations and not final_retry and step + 1 < cfg.max_iterations:
+            if tool_observations and not final_retry and step + 1 < steps:
                 final_retry = True
                 messages.extend(({"role": "assistant", "content": bounded_text(raw, 2048)},
                                  {"role": "user", "content": "Final answer failed evidence validation: " + reason + ". Return a short final facts list of observed evidence_id/path pairs, with answer=''. The app reads source values. Actual catalog: " + json.dumps(evidence_catalog(tool_observations, run_id), ensure_ascii=False) + ". If more evidence is needed, query it. Never invent a field, value or relation."}))
@@ -179,6 +209,7 @@ def run(agent, decision):
                 tool_observations.append(observed)
             return observed
 
+        agent.step(f"CodeAct {step + 1}/{steps}: 만든 코드 실행 중 (샌드박스)")
         result = sandbox.execute(code, run_id, relay)
         agent.service.audit.record("codeact", {"run_id": run_id, "iteration": step + 1}, result,
                                    status=result.get("status", "error"), code=code)
@@ -200,4 +231,12 @@ def run(agent, decision):
         messages.extend(({"role": "assistant", "content": json.dumps(recent_code, ensure_ascii=False)},
                          {"role": "user", "content": _feedback_message(result, shaped, run_id=run_id)}))
         _trim_messages(messages)
-    return {"status": "limited", "message": "코드 생성 8회 한도에 도달했습니다. 확인된 근거만 남겼습니다.", "observations": observations}
+    message = f"조사 {steps}회 한도에 도달했습니다."
+    if seed:
+        from ..screens import render_screens
+        envelopes = [r["evidence"] for r in seed if isinstance(r, dict) and isinstance(r.get("evidence"), dict)]
+        if envelopes:
+            # Not a conclusion: the screens the investigation started from.
+            return {"status": "limited", "message": message + " 결론 없이, 먼저 본 화면을 그대로 보여 드립니다.\n\n"
+                    + render_screens(envelopes), "observations": observations}
+    return {"status": "limited", "message": message + " 확인된 근거만 남겼습니다.", "observations": observations}

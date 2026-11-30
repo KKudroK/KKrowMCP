@@ -28,6 +28,8 @@ class Service:
             sandbox=SimpleNamespace(image="rr-codeact-runner:1", timeout_s=60, max_calls=30,
                                     max_iterations=8, output_bytes=4096))
         self.cases = [{"case_id": "k3s-falco", "available": True}, {"case_id": "worker-a", "available": True}]
+        self.pods = [{"uid": "uid-report", "label": "lab/report-api", "state": "active", "dumps": 0, "live": 3},
+                     {"uid": "uid-billing", "label": "lab/billing", "state": "active", "dumps": 0, "live": 2}]
 
     def call(self, name, args):
         self.calls.append((name, args))
@@ -37,6 +39,8 @@ class Service:
             return {"status": "ok", "runs": [{"run_id": "14101d46-27ba-4ce4-94af-743d767e8bdc", "case_id": "k3s-falco",
                                               "status": "complete"},
                                              {"run_id": "w1-final", "case_id": "worker-a", "status": "complete"}]}
+        if name == "list_pods":
+            return {"status": "ok", "pods": self.pods}
         if name == "get_result":
             return {"status": "ok", "evidence": PODS if args.get("view") == "pods" else DRIFT}
         if name == "extract_iocs":
@@ -167,7 +171,7 @@ class ResolveTests(unittest.TestCase):
         agent.handle("변조 흔적 보여 줘")
         agent.offline = True  # stop at the CodeAct cell; resolve has already run
         agent.handle("두 번째 거 왜 그런지 파 봐")
-        self.assertEqual(agent.state["focus"]["pod"], "lab/billing")
+        self.assertEqual(agent.state["focus"], {"pod": "uid-billing", "pod_label": "lab/billing"})
         self.assertEqual(agent.targets["evidence_ids"], [E1])
         self.assertEqual(agent.targets["items"][0]["label"].split()[0], "drift:51")
         router_calls = [m for m in self.model.messages if m[-1]["content"].startswith("[메모]")]
@@ -195,9 +199,22 @@ class ResolveTests(unittest.TestCase):
         agent = self.agent(decision(view="between", mentions={"pod": "billing"}))
         agent.handle("/use w1-final")
         agent.handle("billing 통신 보여 줘")
-        self.assertEqual(agent.state["focus"]["pod"], "lab/billing")
-        self.assertEqual(self.service.calls[-1], ("get_result", {"run_id": "w1-final", "view": "between", "limit": 30,
-                                                                 "offset": 0, "pod": "lab/billing"}))
+        self.assertEqual(agent.state["focus"], {"pod": "uid-billing", "pod_label": "lab/billing"})
+        self.assertEqual(self.service.calls[-1], ("get_result", {"run_id": "w1-final", "view": "between", "limit": 10,
+                                                                 "offset": 0, "pod": "uid-billing"}))
+
+    def test_same_name_pods_pick_the_one_with_dumps_by_uid(self):
+        # 11-29 EC2: t1190-victim was a dead pod and a target pod; the ask-back
+        # listed the same name twice and could not be answered.
+        agent = self.agent(decision(view="between", mentions={"pod": "t1190-victim"}))
+        self.service.pods = [{"uid": "uid-target", "label": "attack-lab/t1190-victim", "state": "target", "dumps": 3, "live": 2},
+                             {"uid": "uid-dead", "label": "attack-lab/t1190-victim", "state": "dead", "dumps": 0, "live": 0}]
+        agent.handle("/use w1-final")
+        result = agent.handle("t1190-victim 통신 보여 줘")
+        self.assertEqual(agent.state["focus"], {"pod": "uid-target", "pod_label": "attack-lab/t1190-victim"})
+        self.assertEqual(self.service.calls[-1][1]["pod"], "uid-target")
+        self.assertIn("같은 이름 파드 2개(target, dead) 중 target 파드를 봤습니다", result["message"])
+        self.assertNotIn("여러 개입니다", result["message"])
 
     def test_unknown_name_refreshes_the_list_once_then_asks(self):
         agent = self.agent(decision(route="analyze", view="none", action="start_analysis", mentions={"case": "testbed"}))
@@ -218,7 +235,7 @@ class ResolveTests(unittest.TestCase):
         agent = self.agent(decision(view="none"), self.plan("show", {"view": "drift", "kind": "memfd_fileless"}))
         agent.handle("/use w1-final")
         agent.handle("memfd 흔적 있어?")
-        self.assertEqual(self.service.calls[-1], ("get_result", {"run_id": "w1-final", "view": "drift", "limit": 30,
+        self.assertEqual(self.service.calls[-1], ("get_result", {"run_id": "w1-final", "view": "drift", "limit": 10,
                                                                  "offset": 0, "kind": "memfd_fileless"}))
         choices = self.tool_choices()
         self.assertEqual(len(choices), 1)
@@ -241,7 +258,7 @@ class ResolveTests(unittest.TestCase):
                            self.plan("show", {"view": "pods", "kind": "memfd_fileless", "query": "x", "section": "tree"}))
         agent.handle("/use w1-final")
         agent.handle("파드들 보여 줘")
-        self.assertEqual(self.service.calls[-1], ("get_result", {"run_id": "w1-final", "view": "pods", "limit": 30, "offset": 0}))
+        self.assertEqual(self.service.calls[-1], ("get_result", {"run_id": "w1-final", "view": "pods", "limit": 10, "offset": 0}))
 
     def test_show_with_two_screens_reads_both_without_codeact(self):
         agent = self.agent(decision(view="none"), self.plan("show", {"view": "drift"}, {"view": "pods"}))
@@ -320,7 +337,7 @@ class ResolveTests(unittest.TestCase):
         result = agent.handle("전체적으로 분석 결과 어때")
         self.assertNotEqual(result["status"], "clarification")
         self.assertEqual(self.service.calls[-1], ("get_result", {"run_id": self.LONG_RUN, "view": "summary",
-                                                                 "limit": 30, "offset": 0}))
+                                                                 "limit": 10, "offset": 0}))
 
     def test_a_name_pasted_from_a_shortened_line_matches_by_its_start(self):
         names = [self.LONG_RUN, "drive-t1190-20261126-20261126T015725Z-0d20b3"]

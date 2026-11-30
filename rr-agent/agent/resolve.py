@@ -56,7 +56,12 @@ def match(said: str, candidates: list[str]) -> tuple[str | None, list[str]]:
     return None, []
 
 
-def _pods(agent) -> list[str]:
+def pod_rows(agent) -> list[dict]:
+    """Every pod of the selected run: {uid, label, state, dumps, live}, most
+    important first (pods with dumps, then live ones; the service orders them).
+
+    Names repeat: a dead pod and the pod that replaced it share namespace/name
+    (11-29 EC2: t1190-victim dead + target). Pods are therefore selected by UID."""
     run_id = agent.state.get("run_id")
     if not run_id:
         return []
@@ -64,13 +69,43 @@ def _pods(agent) -> list[str]:
     pods = catalog.setdefault("pods", {})
     if run_id not in pods:
         try:
-            result = agent.service.call("get_result", {"run_id": run_id, "view": "pods", "limit": 100, "offset": 0})
+            result = agent.service.call("list_pods", {"run_id": run_id})
         except Exception:
             result = {}
-        envelope = result.get("evidence") if isinstance(result, dict) else None
-        rows = envelope.get("data") if isinstance(envelope, dict) and isinstance(envelope.get("data"), list) else []
-        pods[run_id] = [p for p in (memo._pod(row) for row in rows if isinstance(row, dict)) if p]
+        rows = result.get("pods") if isinstance(result, dict) and isinstance(result.get("pods"), list) else []
+        pods[run_id] = [row for row in rows if isinstance(row, dict) and isinstance(row.get("uid"), str)
+                        and _POD.fullmatch(row["uid"])]
     return pods[run_id]
+
+
+def _pods(agent) -> list[str]:
+    """Distinct pod names (namespace/name), most important first."""
+    names = []
+    for row in pod_rows(agent):
+        label = row.get("label")
+        if isinstance(label, str) and _POD.fullmatch(label) and label not in names:
+            names.append(label)
+    return names
+
+
+def choose_pod(agent, said: str):
+    """(uid or None, label, note): the pod a typed name or UID means.
+
+    A name shared by several pods picks the one rrudrok itself would prefer
+    (Pod dumps, then live processes) and says so in the note."""
+    rows = pod_rows(agent)
+    by_uid = [row for row in rows if row["uid"] == said]
+    if by_uid:
+        return by_uid[0]["uid"], by_uid[0].get("label") or said, None
+    same = [row for row in rows if row.get("label") == said]
+    if not same:
+        return None, said, None
+    best = same[0]
+    note = None
+    if len(same) > 1:
+        states = ", ".join(str(row.get("state") or "?") for row in same)
+        note = f"같은 이름 파드 {len(same)}개({states}) 중 {best.get('state') or '첫'} 파드를 봤습니다"
+    return best["uid"], best.get("label") or said, note
 
 
 def said_in(said: str, question: str) -> bool:
@@ -92,16 +127,18 @@ def _candidates(agent, kind: str, refresh=False) -> list[str]:
 
 
 def _ask(kind: str, said: str, found: list[str], known: list[str]) -> dict:
+    from .korean import josa
     noun, command = _WHAT[kind]
     shown = memo.clean(said, 80)
+    found = list(dict.fromkeys(found))
     if found:
         listed = ", ".join(found[:10])
-        text = f"'{shown}'에 해당하는 {noun}이(가) 여러 개입니다: {listed}. 하나를 골라 다시 말씀해 주세요."
+        text = f"'{shown}'에 해당하는 {josa(noun, '이', '가')} 여러 개입니다: {listed}. 하나를 골라 다시 말씀해 주세요."
     elif known:
         listed = ", ".join(known[:10]) + (f" 외 {len(known) - 10}개" if len(known) > 10 else "")
-        text = f"'{shown}' {noun}을(를) 찾지 못했습니다. 있는 {noun}: {listed}. 이름을 넣어 다시 말씀하거나 {command} 로 골라 주세요."
+        text = f"'{shown}' {josa(noun, '을', '를')} 찾지 못했습니다. 있는 {noun}: {listed}. 이름을 넣어 다시 말씀하거나 {command} 로 골라 주세요."
     else:
-        text = f"'{shown}' {noun}을(를) 찾지 못했고, 지금 고를 수 있는 {noun}이(가) 없습니다."
+        text = f"'{shown}' {josa(noun, '을', '를')} 찾지 못했고, 지금 고를 수 있는 {josa(noun, '이', '가')} 없습니다."
         if kind == "case":
             text += " 서버의 dumps 폴더(config.toml [paths].dumps)나 [cases] 등록을 확인해 주세요."
     return {"status": "clarification", "message": text}
@@ -127,7 +164,17 @@ def _select(agent, kind: str, value: str) -> None:
                 state["case_id"] = owner
         state["run_id"] = value
     elif kind == "pod":
-        state["focus"]["pod"] = value
+        select_pod(state, value)
+
+
+def select_pod(state: dict, value: str, uid: str | None = None, label: str | None = None) -> None:
+    """Focus one pod: rrudrok gets the UID, the memo and messages show the name."""
+    state["focus"]["pod"] = uid or value
+    shown = label or value
+    if shown != state["focus"]["pod"]:
+        state["focus"]["pod_label"] = shown
+    else:
+        state["focus"].pop("pod_label", None)
 
 
 def resolve(agent, decision):
@@ -147,9 +194,17 @@ def resolve(agent, decision):
             targets["evidence_ids"].append(target["evidence_id"])
         if target.get("ioc"):
             targets["iocs"].append(target["ioc"])
-        for kind in ("case", "run", "pod"):
+        for kind in ("case", "run"):
             if target.get(kind):
                 _select(agent, kind, check_selection(kind, target[kind]))
+        if target.get("pod_uid") or target.get("pod"):
+            uid = target.get("pod_uid")
+            label = target.get("pod")
+            if not uid and label:
+                uid, label, note = choose_pod(agent, label)
+                if note:
+                    targets.setdefault("matched", []).append(note)
+            select_pod(agent.state, check_selection("pod", uid or label), uid, label)
     question = agent.state.get("question") or ""
     for kind in ("case", "run", "pod"):
         said = decision.mentions.get(kind)
@@ -170,6 +225,12 @@ def resolve(agent, decision):
             # Not typed exactly: say which real name was used.
             targets.setdefault("matched", []).append(
                 f"'{memo.clean(said, 80)}' → {hit} ({_WHAT[kind][0]})")
+        if kind == "pod":
+            uid, label, note = choose_pod(agent, hit)
+            if note:
+                targets.setdefault("matched", []).append(note)
+            select_pod(agent.state, check_selection("pod", uid or hit), uid, label)
+            continue
         _select(agent, kind, check_selection(kind, hit))
     if decision.mentions.get("ioc") and said_in(decision.mentions["ioc"], question):
         targets["iocs"].append(decision.mentions["ioc"])

@@ -6,7 +6,7 @@ text (at most MEMO_BUDGET bytes) instead of raw history:
 [현재 선택]  case · run(status) · pod
 [되물은 말]  the question we asked back last turn, and what we were about to do
 [직전 질문] / [직전 처리]  previous question, where it went, how it ended
-[직전 화면]  up to 8 items the analyst just saw, numbered #1..#8 in screen order
+[직전 화면]  up to 10 items the analyst just saw, numbered #1..#10 in screen order
 [등록 덤프] / [최근 run]  real names, from the server (catalog)
 [이전 질문]  up to 4 older questions
 
@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 
 MEMO_BUDGET = 1536
-MAX_ITEMS = 8
+MAX_ITEMS = 10  # = screens.ROWS: every numbered screen row can be pointed at
 # Case, run and pod names are written whole: the router may copy them, and a
 # name cut to "…" matches nothing (2026-11-29: a 51-character run name cut at
 # 40 was copied back as a mention and every question was asked back).
@@ -96,7 +96,7 @@ def _row_item(row, kind, evidence_id):
 
 
 def screen_items(result: dict, message: str = "", source: str | None = None) -> list:
-    """Items the analyst just saw, in screen order, numbered #1..#8.
+    """Items the analyst just saw, in screen order, numbered #1..#10.
 
     Fixed screens list rows in data order (the renderer numbers them the same
     way). When the model wrote the answer, items it mentions come first, in
@@ -113,10 +113,22 @@ def screen_items(result: dict, message: str = "", source: str | None = None) -> 
     envelopes = result.get("evidence")
     envelopes = envelopes if isinstance(envelopes, list) else [envelopes] if isinstance(envelopes, dict) else []
     for env in envelopes:
-        if not isinstance(env, dict) or not isinstance(env.get("data"), list):
+        if not isinstance(env, dict):
             continue
         eid = env.get("id") if isinstance(env.get("id"), str) else None
         kind = _KINDS.get(env.get("view"), "관측")
+        if "digest" in env:
+            # The numbered rows of the screen, in the same order (screens.py).
+            from .screens import display_rows, line, row_target
+            for list_name, row in display_rows(env):
+                target = {"evidence_id": eid} if eid else {}
+                target.update(row_target(env.get("view"), list_name, row))
+                label = target.get("pod") if kind == "파드" and target.get("pod") else line(env.get("view"), row, list_name)
+                items.append({"kind": kind, "label": clean(label, NAME_LIMIT if kind == "파드" else 80),
+                              "evidence_id": eid, "target": target})
+            continue
+        if not isinstance(env.get("data"), list):
+            continue
         items.extend(_row_item(row, kind, eid) or placeholder(kind, eid) for row in env["data"])
     if isinstance(result.get("rows"), list):
         for row in result["rows"]:
@@ -248,7 +260,8 @@ def build(state: dict) -> str:
     runs = catalog.get("runs") if isinstance(catalog.get("runs"), list) else []
     run_id = state.get("run_id")
     run_status = next((row.get("status") for row in runs if row["run_id"] == run_id), None)
-    pod = (state.get("focus") or {}).get("pod")
+    focus = state.get("focus") or {}
+    pod = focus.get("pod_label") or focus.get("pod")  # the name; rrudrok gets the UID
     lines = []  # (priority, text): higher priority numbers are dropped first
 
     def add(priority, text):

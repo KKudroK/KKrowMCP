@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import uuid
 from typing import TypedDict
 from dataclasses import asdict
@@ -24,6 +25,20 @@ class _GraphState(TypedDict, total=False):
     result: dict
 
 
+_TOOL_STEPS = {"list_dumps": "덤프 목록 읽는 중", "list_runs": "분석 목록 읽는 중", "server_status": "서버 상태 읽는 중",
+               "check_case": "입력 파일 검사 중 (rrudrok)", "start_analysis": "분석 시작 요청 중", "get_status": "분석 상태 읽는 중",
+               "list_pods": "파드 목록 확인 중 (rrudrok)", "get_audit": "감사 기록 읽는 중", "cleanup": "정리 후보 확인 중",
+               "extract_iocs": "공개 지표 추리는 중", "lookup_iocs": "외부 조회 승인 준비 중", "get_evidence": "저장된 근거 읽는 중",
+               "build_report": "보고서 만드는 중", "list_reports": "보고서 목록 읽는 중"}
+
+
+def _tool_step(name, args):
+    if name == "get_result" and isinstance(args, dict):
+        extra = ", ".join(f"{key}={args[key]}" for key in ("kind", "query", "section") if args.get(key))
+        return f"rrudrok 조회 중: show {args.get('view')}" + (f" ({extra})" if extra else "")
+    return _TOOL_STEPS.get(name, f"도구 실행 중: {name}")
+
+
 class InvestigationAgent:
     def __init__(self, service, *, offline=False, model_client=None):
         self.service = service
@@ -40,6 +55,11 @@ class InvestigationAgent:
         self._decision = None  # this turn's router decision, for the memo
         self.targets = {}      # this turn's resolved #refs and IOC values
         self.query_plan = None  # this turn's result-analysis choice (need + screens)
+        # Progress: the CLI sets progress to print what the agent is doing now;
+        # timings keeps (stage, seconds) of the last turn for checks and audits.
+        self.progress = None
+        self.timings = []
+        self._stage = None
 
     def _build_graph(self):
         try:
@@ -90,7 +110,32 @@ class InvestigationAgent:
         with tracing_context(enabled=False):
             return self._graph.invoke(value, self._graph_config())
 
+    def step(self, text: str) -> None:
+        """Start a named stage of this turn: printed by the CLI, timed for checks."""
+        now = time.monotonic()
+        if self._stage is not None:
+            self.timings.append({"stage": self._stage[0], "seconds": round(now - self._stage[1], 2)})
+        self._stage = (text, now)
+        if self.progress is not None:
+            try:
+                self.progress(text)
+            except Exception:  # printing progress must never fail a question
+                pass
+
+    def _close_steps(self) -> None:
+        if self._stage is not None:
+            self.timings.append({"stage": self._stage[0], "seconds": round(time.monotonic() - self._stage[1], 2)})
+            self._stage = None
+
     def handle(self, question: str) -> dict:
+        self.timings = []
+        self._stage = None
+        try:
+            return self._handle(question)
+        finally:
+            self._close_steps()
+
+    def _handle(self, question: str) -> dict:
         if self.state["pending"]:
             return {"status": "approval_required", "approval": self.state["pending"],
                     "message": "먼저 현재 작업의 승인을 결정해 주세요."}
@@ -169,7 +214,10 @@ class InvestigationAgent:
                 self.state["evidence"] = []
                 memo.reset_screen(self.state)
             else:
-                self.state["focus"]["pod"] = value
+                from .resolve import choose_pod, select_pod
+                uid, label, note = choose_pod(self, value) if self.state.get("run_id") else (None, value, None)
+                select_pod(self.state, check_selection("pod", uid or value), uid, label)
+                return {"status": "ok", "message": f"pod 선택: {label}" + (f" ({note})" if note else "")}
             return {"status": "ok", "message": f"{key} 선택: {value}"}
         return {"status": "clarification", "message": "알 수 없는 명령입니다. /help를 입력하세요."}
 
@@ -180,6 +228,7 @@ class InvestigationAgent:
     def _prepare(self, question):
         if not self.offline:
             memo.load_catalog(self)  # once per session; real names for the memo
+            self.step("질문 해석 중 (모델: 어느 칸인지)")
         decision = self.router.route(question, self.state)
         self.state["route"] = decision.route
         self._decision = decision
@@ -208,6 +257,7 @@ class InvestigationAgent:
         return {"status": "clarification", "message": "먼저 /use RUN_ID 로 분석 결과를 선택해 주세요. '분석 목록'으로 목록을 볼 수 있습니다."}
 
     def call(self, name, args):
+        self.step(_tool_step(name, args))
         result = self.service.call(name, args)
         if not isinstance(result, dict):
             raise TypeError("Tool response must be an object")
@@ -244,7 +294,10 @@ class InvestigationAgent:
         if isinstance(value, dict):
             evidence_id = value.get("id", value.get("evidence_id"))
             if isinstance(evidence_id, str) and _REFERENCE.fullmatch(evidence_id):
-                rows.append({"id": evidence_id, "data": safe_model_data(value.get("data", value))})
+                row = {"id": evidence_id, "data": safe_model_data(value.get("data", value))}
+                if isinstance(value.get("digest"), dict):
+                    row["digest"] = safe_model_data(value["digest"])  # counts of the whole result
+                rows.append(row)
             else:
                 for item in value.values():
                     rows.extend(InvestigationAgent._evidence_rows(item))

@@ -72,7 +72,7 @@ class AgentTests(unittest.TestCase):
         self.agent.handle("/use run-one")
         self.agent.handle("/pod default/report-api")
         self.agent.handle("memfd 있어?")
-        self.assertEqual(self.service.calls[-1], ("get_result", {"run_id": "run-one", "view": "drift", "limit": 30, "offset": 0, "pod": "default/report-api"}))
+        self.assertEqual(self.service.calls[-1], ("get_result", {"run_id": "run-one", "view": "drift", "limit": 10, "offset": 0, "pod": "default/report-api"}))
         self.assertEqual(self.agent.state["evidence"], [{"id": "D-1", "tool": "get_result"}])
         self.assertEqual(self.agent.handle("/use run-two")["status"], "ok")
         self.assertEqual(self.agent.state["focus"], {})
@@ -210,17 +210,18 @@ class AgentTests(unittest.TestCase):
         self.assertNotIn("Confirmed HIGH", result["message"])
         self.assertIn("MEDIUM", result["message"])
 
-    def test_fixed_view_answer_node_writes_checked_model_text(self):
-        # Router and answer node are the two model calls every query passes.
+    def test_shown_screen_is_written_by_code_not_the_model(self):
+        # 11-30: a result question answered by a screen ends without an answer
+        # model call; the text is the screen (rrudrok's own values).
         answer = "변조 조회에서 confidence는 MEDIUM, wire는 unobserved로 기록돼 있습니다 [D-1]"
         model = FakeModel([json.dumps({"route": "query", "view": "drift"}), answer])
         agent = InvestigationAgent(self.service, model_client=model)
         agent.handle("/use run-one")
         result = agent.handle("변조 결과를 보여줘")
-        self.assertEqual(len(model.messages), 2)
-        self.assertEqual(result["answer_node"], "model")
-        self.assertTrue(result["message"].startswith(answer))
-        self.assertFalse(result["message"].startswith("{"))
+        self.assertEqual(len(model.messages), 1)
+        self.assertEqual(result["answer_node"], "fixed")
+        self.assertNotIn(answer, result["message"])
+        self.assertIn("MEDIUM", result["message"])
 
     def test_fixed_view_falls_back_to_fields_when_model_answer_fails(self):
         model = FakeModel([json.dumps({"route": "query", "view": "drift"}), "변조가 3건 확인됐습니다 [D-1]"])

@@ -225,7 +225,7 @@ def render_iocs(results: list) -> str:
     return "\n".join(lines)
 
 
-_AUDIT_TOOLS = {"list_dumps": "덤프 목록", "list_runs": "분석 목록", "server_status": "서버 상태",
+_AUDIT_TOOLS = {"list_dumps": "덤프 목록", "list_runs": "분석 목록", "server_status": "서버 상태", "list_pods": "파드 목록 확인",
                 "check_case": "입력 검사", "start_analysis": "분석 시작 요청", "get_status": "상태 확인",
                 "get_result": "결과 조회", "get_audit": "감사 기록", "cleanup": "정리",
                 "extract_iocs": "지표 추출", "lookup_iocs": "외부 조회 요청", "get_evidence": "근거 조회",
@@ -233,6 +233,27 @@ _AUDIT_TOOLS = {"list_dumps": "덤프 목록", "list_runs": "분석 목록", "se
                 "codeact": "CodeAct 코드 실행"}
 _AUDIT_STATUS = {"ok": "성공", "error": "실패", "approval_required": "승인 대기", "denied": "거절",
                  "rejected": "검증 거부", "started": "시작됨", "preview": "미리보기", "expired": "만료"}
+
+
+def _audit_detail(tool, arguments) -> str:
+    """Which analyzer command a result query ran: '(파드 상세 · section=net)'."""
+    import json
+    if tool != "get_result":
+        return ""
+    try:
+        args = json.loads(arguments) if isinstance(arguments, str) else arguments
+    except ValueError:
+        return ""
+    if not isinstance(args, dict) or not isinstance(args.get("view"), str):
+        return ""
+    parts = [_VIEWS.get(args["view"], _label(args["view"])[:30])]
+    for key in ("kind", "query", "section"):
+        value = args.get(key)
+        if isinstance(value, str) and value:
+            parts.append(f"{key}={_label(value)[:40]}")
+    if isinstance(args.get("pod"), str) and args["pod"]:
+        parts.append("파드 지정")
+    return " (" + " · ".join(parts) + ")"
 
 
 def render_audit(records: list, truncated: bool = False) -> str:
@@ -253,11 +274,41 @@ def render_audit(records: list, truncated: bool = False) -> str:
         status = row.get("status")
         state = _AUDIT_STATUS.get(status, _label(status) if isinstance(status, str) else "상태 확인 불가")
         run = row.get("run_id")
-        lines.append(f"- {when} {label}: {state}" + (f" · {_name(run)}" if isinstance(run, str) and run else ""))
+        detail = _audit_detail(tool, row.get("arguments"))
+        took = row.get("elapsed_ms")
+        lines.append(f"- {when} {label}{detail}: {state}"
+                     + (f" · {took / 1000:.1f}초" if type(took) is int and took >= 0 else "")
+                     + (f" · {_name(run)}" if isinstance(run, str) and run else ""))
     if truncated or len(records) > 20:
         lines.append("나머지 기록은 생략했습니다.")
     lines.append("인자·결과 해시·생성 코드는 --json으로 볼 수 있습니다.")
     return "\n".join(lines)
+
+
+def _when(at):
+    from datetime import datetime, timedelta, timezone
+    return datetime.fromtimestamp(at, timezone(timedelta(hours=9))).strftime("%m-%d %H:%M") if _number(at) else "시각 미상"
+
+
+def _case_state(entry: dict) -> str:
+    """Registered dump: its last input check and its runs, as recorded by the service."""
+    if entry.get("available") is not True:
+        return "입력 구성을 확인할 수 없음"
+    parts = ["등록됨"]
+    check = entry.get("check")
+    if isinstance(check, dict):
+        outcome = "통과" if check.get("passed") is True else "문제 있음" if check.get("passed") is False else "결과 미상"
+        parts.append(f"입력 검사 {outcome}({_when(check.get('at'))})")
+    elif "check" in entry:
+        parts.append("입력 검사 기록 없음")
+    runs = entry.get("runs")
+    latest = entry.get("latest_run")
+    if type(runs) is int:
+        if runs and isinstance(latest, dict):
+            parts.append(f"분석 {runs}건(최근: {_status(latest.get('status'))})")
+        elif not runs:
+            parts.append("분석 기록 없음")
+    return " · ".join(parts)
 
 
 def render_result(result: dict) -> str | None:
@@ -268,6 +319,12 @@ def render_result(result: dict) -> str | None:
     if status == "error":
         return "요청 처리에 실패했습니다. 조회 실패이므로 결과가 없다고 판단할 수 없습니다."
     if status == "ok":
+        envelopes = result.get("evidence")
+        envelopes = [envelopes] if isinstance(envelopes, dict) else envelopes
+        if isinstance(envelopes, list) and any(isinstance(env, dict) and "digest" in env for env in envelopes):
+            # Analyzer command screens: digest and numbered rows (screens.py).
+            from .screens import render_screens
+            return render_screens(envelopes, result.get("failed"))
         if isinstance(result.get("evidence"), dict):
             return render_evidence(result["evidence"])
         if isinstance(result.get("evidence"), list):  # need=show with several screens
@@ -313,8 +370,7 @@ def render_result(result: dict) -> str | None:
                 for key, label in (("nodes", "노드"), ("pod_dumps", "Pod 덤프")):
                     if type(entry.get(key)) is int and entry[key] >= 0:
                         counts.append(f"{label} {entry[key]}개")
-                state = "등록됨 · 원본 입력 검사 전" if entry.get("available") is True else "입력 구성을 확인할 수 없음"
-                lines.append(f"{number}. {_name(entry.get('case_id'))}: {state}" + (" · " + ", ".join(counts) if counts else ""))
+                lines.append(f"{number}. {_name(entry.get('case_id'))}: {_case_state(entry)}" + (" · " + ", ".join(counts) if counts else ""))
             if len(cases) > 20:
                 lines.append("나머지 항목은 생략했습니다.")
             return "\n".join(lines)

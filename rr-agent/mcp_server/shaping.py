@@ -61,26 +61,107 @@ def redact(value, roots=(), *, secret_context=False):
     return value
 
 
+# Long provenance fields dropped from shown rows when the rows would not fit
+# otherwise. The evidence hash still covers the complete rrudrok result.
+HEAVY = ("basis", "decrypted_basis", "sightings", "api_usage", "stack_argv", "active_syscalls", "code_anomalies")
+_MIN_ROWS = 10
+
+
+def _light(value):
+    if isinstance(value, dict):
+        return {k: _light(v) for k, v in value.items() if k not in HEAVY}
+    if isinstance(value, list):
+        return [_light(v) for v in value]
+    return value
+
+
+def _prefix(items, budget):
+    kept = []
+    for item in items:
+        if len(canonical(kept + [item])) > budget:
+            break
+        kept.append(item)
+    return kept
+
+
+def _shrink(value: dict, budget: int, depth=0):
+    """Cut a dict's lists (longest first) until it fits; never return a byte prefix.
+
+    A pod dossier is a dict of lists (processes, relations, sockets, ...): a
+    15.6 KB dossier used to come back as only {"bytes_total": 15612}."""
+    value = dict(value)
+    for _ in range(60):
+        size = len(canonical(value))
+        if size <= budget:
+            return value
+        sizes = {key: len(canonical(item)) for key, item in value.items()}
+        key = max(sizes, key=sizes.get)
+        item = value[key]
+        if isinstance(item, list) and len(item) > 1:
+            value[key] = item[:len(item) // 2]
+        elif isinstance(item, dict) and depth < 2 and sizes[key] > 64:
+            value[key] = _shrink(item, max(32, sizes[key] - (size - budget)), depth + 1)
+        elif sizes[key] > 64:
+            value[key] = {"omitted_bytes": sizes[key]}
+        else:
+            break
+    return value if len(canonical(value)) <= budget else None
+
+
 def bounded(value, budget: int):
     if len(canonical(value)) <= budget:
         return value, False
     if isinstance(value, list):
-        kept = []
-        for item in value:
-            if len(canonical(kept + [item])) > budget:
-                break
-            kept.append(item)
+        kept = _prefix(value, budget)
+        if len(kept) < min(len(value), _MIN_ROWS):
+            # Keep more rows rather than every provenance field of a few rows.
+            light = _prefix(_light(value), budget)
+            if len(light) > len(kept):
+                kept = light
         if kept:
             return kept, True
+        if value and isinstance(value[0], dict):
+            first = _shrink(_light(value[0]), budget - 2)
+            if first is not None:
+                return [first], True
+    if isinstance(value, dict):
+        shrunk = _shrink(value, budget) or _shrink(_light(value), budget)
+        if shrunk is not None:
+            return shrunk, True
     # A structured prefix is explicitly partial, never parsed back as full evidence.
     prefix = canonical(value)[:max(0, budget - 100)].decode("utf-8", errors="ignore")
     return {"partial_json_preview": prefix, "bytes_total":len(canonical(value))}, True
 
 
-def shape(run_id: str, view: str, data, budget: int, roots=(), selector=None) -> dict:
-    raw_hash = digest(data)
+DIGEST_BYTES = 4000
+
+
+def _bounded_digest(value: dict) -> dict:
+    value = dict(value or {})
+    for key in ("capture", "same_name", "by_pod", "peers", "comms", "engines_not_ok"):
+        if len(canonical(value)) <= DIGEST_BYTES:
+            break
+        value.pop(key, None)
+    return value if len(canonical(value)) <= DIGEST_BYTES else {"total": value.get("total")}
+
+
+def shape(run_id: str, view: str, data, budget: int, roots=(), selector=None, summary=None, raw=None) -> dict:
+    """One evidence envelope.
+
+    data is the shown page; raw (when given) is the complete rrudrok result the
+    page and the digest (summary) were taken from. The hash covers raw."""
+    raw_hash = digest(raw if raw is not None else data)
     safe = redact(data, roots, secret_context=view == "secrets")
-    safe, truncated = bounded(safe, budget)
+    table = redact(_bounded_digest(summary), roots) if summary else None
+    space = max(budget // 2, budget - len(canonical(table))) if table else budget
+    safe, truncated = bounded(safe, space)
     scope = {"run_id":run_id,"view":view,"selector":selector or {},"sha256":raw_hash}
-    return {"id":"E-"+digest(scope)[:16],"run_id":run_id,"view":view,"selector":selector or {},"data":safe,"sha256":raw_hash,"truncated":truncated,"interpretation":"rrudrok observation; presence does not establish execution or causality"}
+    envelope = {"id":"E-"+digest(scope)[:16],"run_id":run_id,"view":view,"selector":selector or {},"data":safe,"sha256":raw_hash,"truncated":truncated,"interpretation":"rrudrok observation; presence does not establish execution or causality"}
+    if table is not None:
+        table = dict(table)
+        if isinstance(safe, list):
+            table["shown"] = len(safe)
+            table["offset"] = (selector or {}).get("offset", 0)
+        envelope["digest"] = table
+    return envelope
 
