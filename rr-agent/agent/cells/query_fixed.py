@@ -33,7 +33,11 @@ def run(agent, decision):
         args["pod"] = agent.state["focus"]["pod"]
     if decision.view == "pod" and "pod" not in args:
         return _which_pod(agent)
-    return agent.call("get_result", args)
+    result = agent.call("get_result", args)
+    if "pod" in args and isinstance(result.get("evidence"), dict):
+        # Shown on the screen: which pod this result was narrowed to, by name.
+        result["evidence"]["scope"] = {"pod": agent.state["focus"].get("pod_label") or args["pod"]}
+    return result
 
 
 def run_screens(agent, screens):

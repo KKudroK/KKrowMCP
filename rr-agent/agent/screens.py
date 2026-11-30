@@ -314,6 +314,12 @@ def render_screen(envelope: dict, start: int = 1) -> tuple[str, int]:
     selector = envelope.get("selector") if isinstance(envelope.get("selector"), dict) else {}
     condition = ", ".join(f"{key}={v(selector[key], 40)}" for key in ("kind", "query", "section") if selector.get(key))
     title = TITLES.get(view, "결과") + (f" ({condition})" if condition else "")
+    # A pod picked earlier narrows every later screen; say so on the screen
+    # (11-30 EC2: "변조 흔적 2건" was one pod's, the run had 16).
+    scope = envelope.get("scope") if isinstance(envelope.get("scope"), dict) else {}
+    pod_scope = None if view == "pod" else (scope.get("pod") or selector.get("pod"))
+    if pod_scope:
+        title += f" · 파드 {v(pod_scope, 120)}만"
     lines = [f"■ {title} [{envelope.get('id')}]"]
     lines.extend(digest_lines(view, table))
     rows = display_rows(envelope)
@@ -331,6 +337,8 @@ def render_screen(envelope: dict, start: int = 1) -> tuple[str, int]:
     elif rows and type(total) is int and total > len(rows):
         order = " (중요한 순: Pod 덤프 → 살아 있는 프로세스 → 이름 있는 파드)" if view == "pods" else ""
         lines.append(f"전체 {total}건 중 {len(rows)}건 표시{order}. 나머지는 조건(종류·파드·검색어)을 붙여 물어봐 주세요.")
+    if pod_scope:
+        lines.append("선택된 파드만 본 결과입니다. run 전체를 보려면 /pod 만 입력해 파드 선택을 풀어 주세요.")
     if table.get("partial") is True:
         lines.append("※ 결과가 너무 커서 한 페이지만 읽었습니다. 위 개수는 이 페이지 기준입니다.")
     elif envelope.get("truncated") is True and not rows and not table:

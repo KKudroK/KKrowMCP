@@ -63,7 +63,7 @@ VIEW_MANUAL = """[화면 설명서] rrudrok 분석 결과 화면. 화면 하나�
 - control-sockets: 컨테이너 런타임 UNIX 제어 소켓 연결, FD 보유자, 복원된 CRI gRPC 요청·응답.
 - share-host: 호스트 네임스페이스·자격 공유(kind=sharing)와 호스트 경로·FD 접근 경로(kind=access).
 3단계 교차 계층 증거
-- between: 노드 간·파드 간 확인된 통신 관계(Service VIP, 5-튜플, TIME_WAIT, TCP 순서 번호 검증)와 연결 없음 요약.
+- between: 클러스터 전체의 노드 간·파드 간 확인된 통신 관계(Service VIP, 5-튜플, TIME_WAIT, TCP 순서 번호 검증)와 연결 없음 요약. 파드 하나가 누구와 통신했는지는 pod 화면 section=net.
 - chains: 런타임 핸들 → 커널 FD → 소켓/CRI → 상대 파드로 이어지는 연결 근거, kubectl exec 자손 계보.
 - requests: Go HTTP/1·HTTP/2·gRPC 요청 객체와 그 고루틴·소켓·상대 파드. Go 런타임만.
 - sessions: 평문 HTTP, 복호화된 TLS·AEAD 세션, CRI gRPC 조각. 메모리 원문 일부가 들어 있다.
@@ -76,7 +76,7 @@ VIEW_MANUAL = """[화면 설명서] rrudrok 분석 결과 화면. 화면 하나�
 PICK_RULES = """[도구 고르기 규칙] [도구 고르기] 요청이 오면 바로 위 query 질문에 쓸 화면을 먼저 고르고, 그다음 처리 방식을 고른다.
 - screens: 답에 필요한 화면을 화면 설명서에서 1~3개 고른다. 질문에 나온 대상마다 그 대상을 보여 주는 화면을 넣는다.
 - 질문이 직전 화면의 #번호를 가리키면 그 항목이 나온 화면을 넣는다. 파드를 가리키면 pod 화면이다.
-- kind·query·section은 화면 설명서의 조건에 맞고 필요할 때만 적는다. 특정 흔적(memfd 등)이 있는지 물으면 그 kind를 적는다.
+- kind·query는 질문에 그 종류나 검색어가 나올 때만 적는다(예: memfd 흔적 있어? → drift kind=memfd_fileless). 종류를 말하지 않은 질문에는 쓰지 않는다.
 - pod 화면은 질문이 묻는 부분의 section을 적는다(통신=net, 프로세스=tree, 변조=drift, 세션=sessions, 비밀정보=secrets). 파드 전체 개요만 물으면 section 없이.
 - need는 show 또는 investigate.
   show: 고른 화면의 내용을 그대로 보여 주면 답이 되는 질문. 있는지·몇 개인지·목록·상세도 show. 화면이 여러 개여도, diff·between처럼 비교를 보여 주는 화면이어도 show.

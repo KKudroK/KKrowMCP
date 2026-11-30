@@ -42,6 +42,20 @@ POD_LISTS = {
     "host-access": ("host_access.accesses",),
     "gaps": ("evidence_gaps", "slab_decay"),
 }
+# The lists a screen numbers for each section: kept when the dossier is cut.
+SHOWN = {"tree": ("processes",), "tty": ("tty_buffers",), "net": ("relations", "sockets"), "chains": ("chains",),
+         "secrets": ("secrets",), "api": ("secrets",), "sessions": ("sessions",), "drift": ("drift_files",),
+         "control": ("control",), "share-host": ("share_host",), "host-access": ("host_access",),
+         "gaps": ("evidence_gaps",)}
+
+
+def shown_lists(view: str, selector: dict | None) -> tuple:
+    if view != "pod":
+        return ()
+    section = (selector or {}).get("section") or ""
+    return ("pod", *[k for s in str(section).split(",") for k in SHOWN.get(s, ())])
+
+
 ALL_POD_LISTS = ("processes", "relations", "sockets", "timewait_sockets", "chains", "secrets", "sessions",
                  "drift_files", "vfs_residuals", "carved_artifacts", "tty_buffers", "control.connections",
                  "control.calls", "share_host.tasks", "host_access.accesses", "evidence_gaps")

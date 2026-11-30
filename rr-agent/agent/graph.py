@@ -195,10 +195,14 @@ class InvestigationAgent:
         command, _, value = question.partition(" ")
         value = value.strip()
         if command in ("/help", "/?"):
-            return {"status": "ok", "message": "/case NAME · /use RUN_ID · /pod namespace/name · /clear · /quit"}
+            return {"status": "ok", "message": "/case NAME · /use RUN_ID · /pod namespace/name (/pod 만 쓰면 선택 해제) · /clear · /quit"}
         if command == "/clear":
             self.state = initial_state()
             return {"status": "ok", "message": "대화의 선택과 근거를 초기화했습니다."}
+        if command == "/pod" and not value:
+            self.state["focus"].pop("pod", None)
+            self.state["focus"].pop("pod_label", None)
+            return {"status": "ok", "message": "파드 선택을 풀었습니다. 이제 run 전체를 봅니다."}
         if command in ("/use", "/case", "/pod"):
             key = {"/use": "run", "/case": "case", "/pod": "pod"}[command]
             check_selection(key, value)

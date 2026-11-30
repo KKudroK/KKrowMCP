@@ -27,7 +27,7 @@ def redact(value, roots=(), *, secret_context=False):
         out = {}
         for k, v in value.items():
             # Preserve secret identity, hash and provenance, never its actual contents.
-            safe_metadata = k in {"kind", "category", "type", "name", "label", "id", "secret_id", "token_id", "sha256", "key_sha256", "key_label", "decrypted_status", "decrypted_basis", "evidence", "source", "confidence", "status", "process_key", "object_key", "thread_key", "capture_id", "container_key"}
+            safe_metadata = k in {"kind", "category", "type", "name", "label", "id", "secret_id", "secret_kind", "origin_source", "token_id", "sha256", "key_sha256", "key_label", "decrypted_status", "decrypted_basis", "evidence", "source", "confidence", "status", "process_key", "object_key", "thread_key", "capture_id", "container_key"}
             safe_metadata = safe_metadata or (k == "payload_hash_verified" and type(v) is bool)
             safe_metadata = safe_metadata or (type(v) in {int,float,bool} and (k.endswith(("_count","_bytes","_length")) or k in {"secrets","session_buffers","tls_buffers","key_objects"}))
             if (SENSITIVE.search(k) and not safe_metadata) or "preview" in k.lower() or k in {"raw_value","raw","raw_data"} or (secret and k in {"value", "text", "bytes", "hex", "data", "preview"}):
@@ -63,7 +63,8 @@ def redact(value, roots=(), *, secret_context=False):
 
 # Long provenance fields dropped from shown rows when the rows would not fit
 # otherwise. The evidence hash still covers the complete rrudrok result.
-HEAVY = ("basis", "decrypted_basis", "sightings", "api_usage", "stack_argv", "active_syscalls", "code_anomalies")
+HEAVY = ("basis", "decrypted_basis", "sightings", "api_usage", "stack_argv", "active_syscalls", "code_anomalies",
+         "environ")
 _MIN_ROWS = 10
 
 
@@ -84,18 +85,20 @@ def _prefix(items, budget):
     return kept
 
 
-def _shrink(value: dict, budget: int, depth=0):
+def _shrink(value: dict, budget: int, depth=0, protect=()):
     """Cut a dict's lists (longest first) until it fits; never return a byte prefix.
 
     A pod dossier is a dict of lists (processes, relations, sockets, ...): a
-    15.6 KB dossier used to come back as only {"bytes_total": 15612}."""
+    15.6 KB dossier used to come back as only {"bytes_total": 15612}. Lists
+    in protect (the ones the screen numbers) are cut last."""
     value = dict(value)
     for _ in range(60):
         size = len(canonical(value))
         if size <= budget:
             return value
         sizes = {key: len(canonical(item)) for key, item in value.items()}
-        key = max(sizes, key=sizes.get)
+        others = {k: n for k, n in sizes.items() if k not in protect and n > 64}
+        key = max(others or sizes, key=(others or sizes).get)
         item = value[key]
         if isinstance(item, list) and len(item) > 1:
             value[key] = item[:len(item) // 2]
@@ -108,7 +111,7 @@ def _shrink(value: dict, budget: int, depth=0):
     return value if len(canonical(value)) <= budget else None
 
 
-def bounded(value, budget: int):
+def bounded(value, budget: int, protect=()):
     if len(canonical(value)) <= budget:
         return value, False
     if isinstance(value, list):
@@ -125,7 +128,8 @@ def bounded(value, budget: int):
             if first is not None:
                 return [first], True
     if isinstance(value, dict):
-        shrunk = _shrink(value, budget) or _shrink(_light(value), budget)
+        shrunk = _shrink(_light(value), budget, protect=protect) if protect else None
+        shrunk = shrunk or _shrink(value, budget) or _shrink(_light(value), budget)
         if shrunk is not None:
             return shrunk, True
     # A structured prefix is explicitly partial, never parsed back as full evidence.
@@ -134,6 +138,19 @@ def bounded(value, budget: int):
 
 
 DIGEST_BYTES = 4000
+
+
+def _redact_counts(value, roots=()):
+    """Mask text in a digest without field-name rules.
+
+    Digest keys are category values and pod names ({"wire_payload": 4}), not
+    field names: the key rule would hide the count of a protocol called
+    wire_payload (11-30 EC2). Text inside keys and values is still masked."""
+    if isinstance(value, dict):
+        return {(redact(k, roots) if isinstance(k, str) else k): _redact_counts(v, roots) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_counts(v, roots) for v in value]
+    return redact(value, roots) if isinstance(value, str) else value
 
 
 def _bounded_digest(value: dict) -> dict:
@@ -145,16 +162,16 @@ def _bounded_digest(value: dict) -> dict:
     return value if len(canonical(value)) <= DIGEST_BYTES else {"total": value.get("total")}
 
 
-def shape(run_id: str, view: str, data, budget: int, roots=(), selector=None, summary=None, raw=None) -> dict:
+def shape(run_id: str, view: str, data, budget: int, roots=(), selector=None, summary=None, raw=None, protect=()) -> dict:
     """One evidence envelope.
 
     data is the shown page; raw (when given) is the complete rrudrok result the
     page and the digest (summary) were taken from. The hash covers raw."""
     raw_hash = digest(raw if raw is not None else data)
     safe = redact(data, roots, secret_context=view == "secrets")
-    table = redact(_bounded_digest(summary), roots) if summary else None
+    table = _redact_counts(_bounded_digest(summary), roots) if summary else None
     space = max(budget // 2, budget - len(canonical(table))) if table else budget
-    safe, truncated = bounded(safe, space)
+    safe, truncated = bounded(safe, space, protect=protect)
     scope = {"run_id":run_id,"view":view,"selector":selector or {},"sha256":raw_hash}
     envelope = {"id":"E-"+digest(scope)[:16],"run_id":run_id,"view":view,"selector":selector or {},"data":safe,"sha256":raw_hash,"truncated":truncated,"interpretation":"rrudrok observation; presence does not establish execution or causality"}
     if table is not None:
