@@ -203,6 +203,13 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(self.service.calls[-1], ("get_result", {"run_id": "w1-final", "view": "between", "limit": 10,
                                                                  "offset": 0, "pod": "uid-billing"}))
 
+    def test_pod_command_without_a_name_clears_the_pod(self):
+        agent = self.agent(decision(view="between", mentions={"pod": "billing"}))
+        agent.handle("/use w1-final")
+        agent.handle("billing 통신 보여 줘")
+        self.assertEqual(agent.handle("/pod")["message"], "파드 선택을 풀었습니다. 이제 run 전체를 봅니다.")
+        self.assertEqual(agent.state["focus"], {})
+
     def test_same_name_pods_pick_the_one_with_dumps_by_uid(self):
         # 11-29 EC2: t1190-victim was a dead pod and a target pod; the ask-back
         # listed the same name twice and could not be answered.

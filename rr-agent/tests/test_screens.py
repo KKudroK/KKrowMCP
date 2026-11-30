@@ -175,6 +175,28 @@ class ScreenTests(unittest.TestCase):
         items = memo.screen_items(result)
         self.assertEqual(len(items), memo.MAX_ITEMS)
 
+    def test_digest_keeps_category_names_that_look_like_field_names(self):
+        # 11-30 EC2: "프로토콜: wire_payload [REDACTED]" hid the count of a protocol name.
+        from mcp_server.shaping import shape
+        env = shape("r1", "sessions", [], 12000, summary={"total": 6, "groups": {"protocol": {"wire_payload": 4, "http": 2}},
+                                                             "by_pod": {"lab/x password=abc": 6}})
+        self.assertEqual(env["digest"]["groups"]["protocol"], {"wire_payload": 4, "http": 2})
+        self.assertNotIn("abc", json.dumps(env["digest"]))
+
+    def test_secret_kind_is_shown_and_the_value_is_not(self):
+        from mcp_server.shaping import redact
+        row = redact({"secret_kind": "env_secret", "key_or_label": "DB_PASSWORD", "raw_value": "hunter2"}, secret_context=True)
+        self.assertEqual(row["secret_kind"], "env_secret")
+        self.assertEqual(row["raw_value"], "[REDACTED]")
+
+    def test_a_pod_scoped_screen_says_so(self):
+        result = self.get("drift", pod="uid-victim")
+        result["evidence"]["scope"] = {"pod": "attack-lab/t1190-victim"}
+        text = render_result(result)
+        self.assertIn("■ 변조 흔적 · 파드 attack-lab/t1190-victim만", text)
+        self.assertIn("/pod 만 입력해 파드 선택을 풀어 주세요", text)
+        self.assertNotIn("파드 attack-lab/t1190-victim만", render_result(self.get("drift")))
+
     def test_scenario_ground_truth_comes_from_rrudrok_rows(self):
         from scripts.scenario_check import scenarios, truth
         t = truth(self.service, "r1")

@@ -190,6 +190,10 @@ def run(agent, decision, seed=None):
                 continue
             message = ("도구 조회는 성공했지만 최종 답변의 출처·필드를 검증하지 못했습니다."
                        if tool_observations else "성공한 근거 조회가 없어 답변을 검증하지 못했습니다.")
+            screens = _seed_screens(seed)
+            if screens:
+                # 11-30 EC2: an unchecked conclusion is dropped, not the evidence.
+                message += " 결론 없이, 먼저 본 화면을 그대로 보여 드립니다.\n\n" + screens
             return {"status": "unverified", "message": message, "reason": reason,
                     "evidence_queries_succeeded": bool(tool_observations), "observations": observations}
         code = value.get("code")
@@ -232,11 +236,16 @@ def run(agent, decision, seed=None):
                          {"role": "user", "content": _feedback_message(result, shaped, run_id=run_id)}))
         _trim_messages(messages)
     message = f"조사 {steps}회 한도에 도달했습니다."
-    if seed:
-        from ..screens import render_screens
-        envelopes = [r["evidence"] for r in seed if isinstance(r, dict) and isinstance(r.get("evidence"), dict)]
-        if envelopes:
-            # Not a conclusion: the screens the investigation started from.
-            return {"status": "limited", "message": message + " 결론 없이, 먼저 본 화면을 그대로 보여 드립니다.\n\n"
-                    + render_screens(envelopes), "observations": observations}
+    screens = _seed_screens(seed)
+    if screens:
+        # Not a conclusion: the screens the investigation started from.
+        return {"status": "limited", "message": message + " 결론 없이, 먼저 본 화면을 그대로 보여 드립니다.\n\n" + screens,
+                "observations": observations}
     return {"status": "limited", "message": message + " 확인된 근거만 남겼습니다.", "observations": observations}
+
+
+def _seed_screens(seed):
+    """The planned screens as code-written screens (screens.py), or ''."""
+    from ..screens import render_screens
+    envelopes = [r["evidence"] for r in seed or [] if isinstance(r, dict) and isinstance(r.get("evidence"), dict)]
+    return render_screens(envelopes) if envelopes else ""

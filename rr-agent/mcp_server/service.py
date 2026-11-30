@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 
 from .audit import AuditStore
 from .config import Config, confined, identifier
-from .digest import order, page, pod_label, summarize
+from .digest import order, page, pod_label, shown_lists, summarize
 from .rrudrok_cli import CLIError, RrudrokCLI
 from .shaping import bounded, canonical, digest, redact, shape
 
@@ -320,7 +320,8 @@ class Service:
                 if isinstance(base,list):table["unfiltered_total"]=len(base)
             except CLIError:
                 pass
-        evidence=shape(run_id,view,shown,self.config.limits.result_bytes,self.roots,selector=selector,summary=table,raw=full)
+        evidence=shape(run_id,view,shown,self.config.limits.result_bytes,self.roots,selector=selector,summary=table,raw=full,
+                       protect=shown_lists(view,selector))
         self.audit.save_evidence(evidence)
         return {"status":"ok","evidence":evidence}
 

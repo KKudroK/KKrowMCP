@@ -153,7 +153,7 @@ python scripts/evaluate_router.py --config config.toml --output evaluations/rout
 python scripts/scenario_check.py --config config.toml --run RUN_ID --out scenario.json
 ```
 
-질문 15개(목록·요약·파드·같은 이름 파드·memfd·변조·세션·비밀정보·타임라인·감사·범위 밖·CodeAct)의 경로, 단계별 시간, 확인 항목 통과 여부를 남긴다. 라우터 평가는 질문이 어디로 가는지만 보고, 이 점검은 분석가가 읽는 답이 맞는지를 본다.
+질문 16개(목록·요약·파드·같은 이름 파드·memfd·변조·세션·비밀정보·타임라인·파드로 좁힌 화면·감사·범위 밖·CodeAct)의 경로, 단계별 시간, 확인 항목 통과 여부를 남긴다. 라우터 평가는 질문이 어디로 가는지만 보고, 이 점검은 분석가가 읽는 답이 맞는지를 본다.
 
 라우터 평가 질문(`tests/router_questions.json`)은 그룹별로 채점한다. S/A/Q/I/R은 경로가 분명한 질문, F는 직전 화면을 이어받는 질문, N은 사용자가 쓴 이름을 그대로 받아야 하는 질문, V는 화면 하나로 답할 수 없는 질문, X/G는 범위 밖·일반 지식 질문이다. 결과의 `metrics.by_group`으로 라우터 버전끼리 비교하고, `mean_prompt_tokens`·`mean_total_ms`로 입력 크기와 시간을 비교한다.
 

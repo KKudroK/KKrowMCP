@@ -84,7 +84,9 @@ def scenarios(t: dict) -> list[dict]:
             ("바이트 수만 나오지 않음", lacks("bytes_total")),
             ("덤프 있는 파드를 봄", lambda text, agent: agent.state["focus"].get("pod") == first.get("uid")),
             ("통신 화면", has("통신"))]},
-        {"q": "memfd 흔적 있어?", "checks": [
+        # The pod picked above narrows later screens (and says so); the
+        # analyst clears it with /pod to look at the whole run again.
+        {"q": "memfd 흔적 있어?", "before": "/pod", "checks": [
             ("memfd 개수", has(f"변조 흔적 {t['memfd']}건")),
             ("CodeAct 없이", lambda text, agent: (agent.query_plan or {}).get("mode") == "fixed")]},
         {"q": "변조 흔적 보여 줘", "checks": [("변조 흔적 수", has(f"변조 흔적 {t['drift']}건"))]},
@@ -93,6 +95,9 @@ def scenarios(t: dict) -> list[dict]:
         {"q": "타임라인 보여 줘", "checks": [("이벤트 수", has(f"타임라인 이벤트 {t['timeline']}건"))]},
         {"q": "감사 기록 보여 줘", "checks": [("명령·시간 표시", has("결과 조회 ("))]},
         {"q": "점심 뭐 먹지?", "checks": [("범위 밖 안내", has("덤프 분석과 분석 서버 관리만"))]},
+        {"q": "통신 관계 보여 줘", "before": f"/pod {first.get('label')}", "checks": [
+            ("파드로 좁힌 화면이라고 표시", lambda text, agent: f"파드 {first.get('label')}만" in text
+             or f"파드 {first.get('label')} ·" in text)]},
         {"q": f"{name} 파드 프로세스 보여 줘", "checks": [("프로세스 화면", has("파드 상세", "프로세스"))]},
         {"q": f"{name} 파드에서 수상한 프로세스가 뭐고 그게 어떤 변조 흔적이랑 이어지는지 엮어서 봐 줘",
          "checks": [("오류 없이 끝남", lambda text, agent: "요청을 처리하지 못했습니다" not in text)]},
@@ -122,6 +127,8 @@ def main(argv=None):
     for number, item in enumerate(scenarios(t), 1):
         if args.only and number not in args.only:
             continue
+        if item.get("before"):
+            print(f"\n  ({item['before']}) → {agent.handle(item['before']).get('message')}", flush=True)
         print(f"\n[{number}] {item['q']}", flush=True)
         began = time.monotonic()
         try:
