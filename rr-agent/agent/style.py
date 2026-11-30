@@ -96,7 +96,9 @@ def _values(text: str, cats: set[str], base: str | None) -> str:
     for pattern, role in _GRADES:
         spans += [(m.start(1), m.end(1), role) for m in pattern.finditer(text)]
     for cat in sorted(cats, key=len, reverse=True):
-        for m in re.finditer(r"(?<![\w/.:-])" + re.escape(cat) + r"(?![\w/.:-])", text):
+        # A 요약표 line shortens long values to 39 characters and "…" (screens._groups).
+        form = re.escape(cat) + (r"|" + re.escape(cat[:39]) + "…" if len(cat) > 40 else "")
+        for m in re.finditer(r"(?<![\w/.:-])(?:" + form + r")(?![\w/.:-])", text):
             spans.append((m.start(), m.end(), "category"))
     spans += [(m.start(), m.end(), "dim") for m in _EVIDENCE_ID.finditer(text)]
     rank = {"high": 0, "medium": 0, "done": 0, "dim": 1, "category": 2}

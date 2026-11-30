@@ -166,6 +166,8 @@ class StyleTests(unittest.TestCase):
         line = style.style_line("종류: unlinked_artifact 61 · writable_container_artifact 20 · memfd_fileless 1", True, cats)
         for value in cats:
             self.assertIn("\x1b[35m" + value + "\x1b[0m", line)
+        long = "T1036.005 Match Legitimate Resource Name or Location"
+        self.assertIn("\x1b[35m" + long[:39] + "…\x1b[0m", style.style_line("기법: " + long[:39] + "… 1", True, {long}))
         # A process name that contains a category word is not colored as one.
         self.assertNotIn("\x1b[35m", style.style_line("2. httpd · /memfd:pyloose_x", True, {"pyloose_x"}))
 
