@@ -131,6 +131,19 @@ def ground(plan: dict, question: str) -> dict:
                 changes.append(f"질문의 표현으로 종류 지정(kind={named[0]})")
         if screen not in screens:
             screens.append(screen)
+    # A kind the question names in its own words, when no chosen screen can show
+    # it: "httpd로 이름을 바꾼 프로세스" went to the pod list (12-01 EC2, v10 run).
+    named_kinds = [(view, kind) for view, kinds in KINDS.items() for kind in kinds if _names(text, kind)]
+    if len(named_kinds) == 1:
+        view, kind = named_kinds[0]
+        if not any(s["view"] == view for s in screens):
+            new = {"view": view, "kind": kind}
+            if len(screens) == 1:
+                changes.append(f"질문이 말한 종류를 보여 주는 화면으로 바꿈({screens[0]['view']} → {view}, kind={kind})")
+                screens = [new]
+            else:
+                changes.append(f"질문이 말한 종류의 화면 추가({view}, kind={kind})")
+                screens = [new, *screens][:MAX_SCREENS]
     named_views = [view for view, words in VIEW_WORDS.items() if any(word in text for word in words)]
     if len(named_views) == 1:
         wanted = named_views[0]
