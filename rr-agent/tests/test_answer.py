@@ -283,15 +283,17 @@ class CodeActAnswerTests(unittest.TestCase):
         with patch("agent.cells.query_codeact.run", return_value=cell):
             return agent.handle("세션이랑 프로세스 엮어서 조사해")
 
-    def test_codeact_values_are_phrased_by_the_answer_node(self):
-        text = "호스트 PID 1624 프로세스에서 세션 sess:20:core가 관측됐습니다 [E-0123456789abcdef]"
-        result = self.run_codeact(text)
-        self.assertEqual(result["answer_node"], "model")
-        self.assertTrue(result["message"].startswith(text))
+    def test_codeact_values_are_written_by_code_not_rephrased(self):
+        # 12-01 EC2: the rephrasing model took 207 s and read a dump count as a
+        # tamper sign. The values the app read are shown as they are.
+        result = self.run_codeact("호스트 PID 1624 프로세스에서 세션 sess:20:core가 관측됐습니다 [E-0123456789abcdef]")
+        self.assertEqual(result["answer_node"], "fixed")
+        self.assertIn("세션 ID: sess:20:core", result["message"])
+        self.assertNotIn("관측됐습니다", result["message"])
 
-    def test_rejected_codeact_prose_keeps_values_read_by_the_app(self):
+    def test_model_prose_never_replaces_values_read_by_the_app(self):
         result = self.run_codeact("PID 4242 세션이 악성으로 확정됐습니다 [E-0123456789abcdef]")
-        self.assertEqual(result["answer_node"], "cell")
+        self.assertEqual(result["answer_node"], "fixed")
         self.assertIn("세션 ID: sess:20:core", result["message"])
         self.assertNotIn("4242", result["message"])
 

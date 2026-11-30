@@ -178,13 +178,12 @@ class AnswerNode:
             return approval_prompt(result["approval"], ttl_s=ttl), "fixed"
         if status == "error":
             return self._error(question, result, model_route)
-        if model_route and status == "ok" and result.get("answer_mode") in ("verified_facts", "source_excerpts"):
-            # CodeAct: the agent code already read the values from the sources;
-            # the model only phrases them. Rejected prose keeps the read values.
-            written = self._write_codeact(question, result)
-            if written:
-                return written, "model"
-            return str(result.get("message", "")), "cell"
+        if status == "ok" and result.get("answer_mode") in ("verified_facts", "source_excerpts"):
+            # CodeAct: the app already read the values from the sources and wrote
+            # them with their evidence IDs. No model rephrases them: on 12-01
+            # (EC2, v10 run) the rephrasing took 207 s and read the dump count
+            # as a tamper sign.
+            return str(result.get("message", "")), "fixed"
         if result.get("message"):
             # Guidance a cell already wrote (clarification, need a run, nothing
             # to look up, CodeAct limits). Keep it verbatim.
@@ -238,22 +237,6 @@ class AnswerNode:
                 notes.append(_TRUNCATED_NOTE)
             notes.append(_EVIDENCE_NOTE)
         return "\n".join([text, *notes])
-
-    def _write_codeact(self, question, result):
-        ids = [i for i in result.get("evidence_ids", []) if isinstance(i, str)]
-        if not ids:
-            ids = sorted(set(_REFERENCE.findall(str(result.get("message", "")))))
-        sources = {i: _source(self.agent._sources[i]) for i in ids if i in self.agent._sources}
-        values = result.get("values") if isinstance(result.get("values"), list) else []
-        check = safe_model_data(redact({"facts": values, "sources": sources}))
-        observations = result.get("observations") if isinstance(result.get("observations"), list) else []
-        last = observations[-1] if observations and isinstance(observations[-1], dict) else {}
-        prompt = dict(check, code_output=bounded_text(str(last.get("output", "")), 1000))
-        text = self._ask(question, prompt, check, ids,
-                         "facts는 앱이 원본에서 직접 읽은 값, sources는 도구가 돌려준 원본 결과다. "
-                         "code_output은 생성 코드의 출력이라 참고만 하고, 숫자와 이름은 facts나 sources에 있는 것만 쓴다. "
-                         "서로 다른 기록 사이의 실행·인과관계는 단정하지 않는다.")
-        return "\n".join([text, _EVIDENCE_NOTE]) if text else None
 
     def _ask(self, question, prompt_data, check_data, ids, rules):
         system = (

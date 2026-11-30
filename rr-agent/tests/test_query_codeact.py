@@ -75,7 +75,7 @@ class CodeActTests(unittest.TestCase):
         self.assertEqual(model.calls[0][1]["properties"]["kind"]["enum"], ["code"])
         self.assertEqual(model.calls[1][1]["properties"]["kind"]["enum"], ["code", "final"])
         prompt = model.calls[0][0][0]["content"]
-        for text in ("evidence.data", "get_result(view='pods', limit=3)", "e['id']", "e['truncated']"):
+        for text in ("evidence.data", "find_rows('drift', where=", "e['id']", "r['matched']", "The first step must be code"):
             self.assertIn(text, prompt)
         self.assertIn("there is no filters argument", prompt)
         service.call.assert_called_once_with("get_result", {"run_id": "run-one", "view": "pods", "limit": 3})
