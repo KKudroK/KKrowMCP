@@ -66,6 +66,11 @@ def create_server(service: Service, *, capability: str | None = None):
         return invoke("get_status", {"run_id": run_id})
 
     @server.tool()
+    def list_pods(run_id: str) -> dict:
+        """List every pod of a finished run with its UID, state and dump count."""
+        return invoke("list_pods", {"run_id": run_id})
+
+    @server.tool()
     def get_result(run_id: str, view: str = "summary", pod: str | None = None, kind: str | None = None, query: str | None = None, section: str | None = None, limit: int = 30, offset: int = 0, pid: int | None = None, node: str | None = None, left: str | None = None, right: str | None = None, namespace: str | None = None, detail: bool = False) -> dict:
         """Read a bounded rrudrok JSON view from an existing result database."""
         arguments = {key: value for key, value in locals().items() if key in TOOL_ARGUMENTS["get_result"] and value is not None}

@@ -68,7 +68,7 @@ class RouterRegressionTests(unittest.TestCase):
 
     def test_refs_scope_and_understanding_are_checked(self):
         self.assertEqual(self.parse(refs=["#2", "#1"]).refs, ["#2", "#1"])
-        for refs in (["#9"], ["1"], ["#1", "#1"], ["#1", "#2", "#3", "#4"], "#1"):
+        for refs in (["#11"], ["1"], ["#1", "#1"], ["#1", "#2", "#3", "#4"], "#1"):
             with self.subTest(refs=refs), self.assertRaises(ValueError):
                 self.parse(refs=refs)
         off = self.parse(scope="off", route="none", view="none")
@@ -92,7 +92,7 @@ class RouterRegressionTests(unittest.TestCase):
         self.assertTrue(validator.is_valid(good))
         # The router no longer chooses screens, modes, filters or a confidence.
         for changes in ({"mentions": {"pod": ""}}, {"route": "server", "action": "get_status"},
-                        {"action": "lookup_iocs"}, {"approval": True}, {"refs": ["#9"]},
+                        {"action": "lookup_iocs"}, {"approval": True}, {"refs": ["#11"]},
                         {"view": "summary"}, {"mode": "codeact"}, {"filters": {}}, {"confidence": 0.9},
                         {"scope": "off"}, {"route": "none"}, {"target": {}}):
             with self.subTest(changes=changes):

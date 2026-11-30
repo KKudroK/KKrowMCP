@@ -5,7 +5,7 @@ _SELECTORS = ("kind", "query", "section")
 
 
 def _which_pod(agent):
-    """Ask with the real pod names instead of a fixed example."""
+    """Ask with the real pod names (each once) instead of a fixed example."""
     from ..resolve import _pods
     pods = _pods(agent)
     if not pods:
@@ -20,13 +20,16 @@ def run(agent, decision):
         return agent.need_run()
     if decision.view not in VIEWS:
         raise ValueError("Unsupported fixed view")
-    args = {"run_id": agent.state["run_id"], "view": decision.view, "limit": 30, "offset": 0}
+    from ..screens import ROWS
+    # The screen numbers ROWS rows; the digest counts the whole result anyway.
+    args = {"run_id": agent.state["run_id"], "view": decision.view, "limit": ROWS, "offset": 0}
     for key in _SELECTORS:
         value = decision.filters.get(key)
         if value:
             args[key] = value
-    # A pod the analyst named or pointed at was matched into focus by resolve.
-    if agent.state["focus"].get("pod") and decision.view not in ("summary", "pods", "diff"):
+    # A pod the analyst named or pointed at was matched into focus by resolve
+    # (its UID when known: names repeat).
+    if agent.state["focus"].get("pod") and decision.view not in ("summary", "pods", "diff", "nodes"):
         args["pod"] = agent.state["focus"]["pod"]
     if decision.view == "pod" and "pod" not in args:
         return _which_pod(agent)

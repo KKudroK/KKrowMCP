@@ -3,9 +3,11 @@
 Which cell produced the result decides who writes the answer:
 - Fixed text with the real values: server management (내부 설정), analysis
   runs (분석 실행), reports, approvals and known errors. Instant and exact.
-- Model-written, then checked against the result: result questions (fixed
-  view and CodeAct) and external IOC. A failed or rejected model answer falls
-  back to the fixed view, so the model never becomes the only source of a
+- Analyzer command screens (result questions that need=show): written by
+  code from rrudrok's own counts and rows (screens.py). No model call.
+- Model-written, then checked against the result: CodeAct conclusions
+  (need=investigate) and external IOC. A failed or rejected model answer falls
+  back to the source values, so the model never becomes the only source of a
   number, name or verdict shown to the analyst.
 """
 from __future__ import annotations
@@ -58,8 +60,9 @@ def _q(value):
 
 
 def _not_found(ctx):
+    from .korean import josa
     if ctx["route"] in ("query", "report", "ioc") and ctx["run"]:
-        return f"선택한 분석 결과 {_q(ctx['run'])}을 찾을 수 없습니다. '분석 목록'으로 확인한 뒤 /use RUN_ID로 골라 주세요."
+        return f"선택한 분석 결과 {josa(_q(ctx['run']), '을', '를')} 찾을 수 없습니다. '분석 목록'으로 확인한 뒤 /use RUN_ID로 골라 주세요."
     if ctx["case"]:
         return f"{_q(ctx['case'])} 덤프를 찾을 수 없습니다. '덤프 목록'으로 등록된 이름을 확인한 뒤 그 이름으로 다시 말씀해 주세요."
     return "요청한 대상을 찾을 수 없습니다. '덤프 목록'이나 '분석 목록'으로 이름을 확인해 주세요."
@@ -73,7 +76,7 @@ _RULES = (
     (r"outside the configured root|Symlinks and junctions",
      lambda c: "허용된 폴더 밖이거나 링크로 연결된 경로라서 열지 않았습니다. 덤프는 dumps 폴더 안에 실제 폴더로 두어야 합니다."),
     (r"Registered case file is missing",
-     lambda c: f"config.toml에 등록된 {_q(c['case'])}의 case.json 파일이 없습니다. [cases] 설정의 경로를 확인해 주세요."),
+     lambda c: f"config.toml에 등록된 {_q(c['case'])} 덤프의 case.json 파일이 없습니다. [cases] 설정의 경로를 확인해 주세요."),
     (r"Expected one ISF",
      lambda c: f"{_q(c['case'])} 덤프의 kernel 폴더에는 ISF 파일이 하나만 있어야 합니다. 없거나 여러 개면 case.json을 따로 등록해 주세요."),
     (r"Run has no analysis\.db",
@@ -111,6 +114,34 @@ _RULES = (
 )
 
 
+# Words that claim something about every item; wrong when only a page was seen.
+_UNIVERSAL = re.compile(r"모든|모두|전부|빠짐없이|하나도|전혀|\ball\b|\bevery\b|\bnone\b", re.I)
+
+
+def _without_paging(value):
+    """Drop the request's limit/offset: a page size is not an observation
+    (limit=30 passed the old checker as '30 pods')."""
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key == "selector" and isinstance(item, dict):
+                item = {k: v for k, v in item.items() if k not in ("limit", "offset")}
+            elif key in ("limit", "offset"):
+                continue
+            out[key] = _without_paging(item)
+        return out
+    if isinstance(value, list):
+        return [_without_paging(item) for item in value]
+    return value
+
+
+def _source(row):
+    """A stored evidence row as the checker and the model see it: digest and shown rows."""
+    if isinstance(row, dict) and isinstance(row.get("digest"), dict):
+        return {"digest": row["digest"], "data": row.get("data")}
+    return row.get("data") if isinstance(row, dict) else row
+
+
 class AnswerNode:
     """Compose the analyst-facing sentence for any result shape."""
 
@@ -138,7 +169,10 @@ class AnswerNode:
             # Guidance a cell already wrote (clarification, need a run, nothing
             # to look up, CodeAct limits). Keep it verbatim.
             return str(result["message"]), "cell"
-        if model_route and status == "ok":
+        if model_route and status == "ok" and self.agent.state.get("route") != "query":
+            # External IOC results. Result questions shown as analyzer command
+            # screens end here without a model: the screen is code-written from
+            # rrudrok's own counts and rows (screens.py), so nothing to check.
             written = self._write_result(question, result)
             if written:
                 return written, "model"
@@ -147,6 +181,11 @@ class AnswerNode:
             return rendered, "fixed"
         return "결과를 받았지만 이 형식의 요약을 표시하지 못했습니다. --json으로 상세 결과를 확인해 주세요.", "fixed"
 
+    def _step(self, text):
+        step = getattr(self.agent, "step", None)
+        if callable(step):
+            step(text)
+
     def _model_ready(self):
         return not self.agent.offline and self.agent.model is not None
 
@@ -154,7 +193,7 @@ class AnswerNode:
     @staticmethod
     def _payload(result):
         data = {k: v for k, v in result.items() if k not in ("message", "observations", "approval", "answer_node")}
-        return safe_model_data(redact(data))
+        return safe_model_data(redact(_without_paging(data)))
 
     def _write_result(self, question, result):
         data = self._payload(result)
@@ -177,7 +216,7 @@ class AnswerNode:
         ids = [i for i in result.get("evidence_ids", []) if isinstance(i, str)]
         if not ids:
             ids = sorted(set(_REFERENCE.findall(str(result.get("message", "")))))
-        sources = {i: self.agent._sources[i]["data"] for i in ids if i in self.agent._sources}
+        sources = {i: _source(self.agent._sources[i]) for i in ids if i in self.agent._sources}
         values = result.get("values") if isinstance(result.get("values"), list) else []
         check = safe_model_data(redact({"facts": values, "sources": sources}))
         observations = result.get("observations") if isinstance(result.get("observations"), list) else []
@@ -199,6 +238,7 @@ class AnswerNode:
             + (" 문장 끝에 근거 id를 [id] 형식으로 붙인다. 쓸 수 있는 근거 id: " + ", ".join(ids) if ids else ""))
         user = ("질문: " + bounded_text(question, 600) + "\n결과 데이터(JSON): "
                 + bounded_text(json.dumps(prompt_data, ensure_ascii=False), 6000))
+        self._step("답 문장 쓰는 중 (모델)")
         try:
             text = self.agent.model.chat([{"role": "system", "content": system},
                                           {"role": "user", "content": user}])
@@ -209,10 +249,19 @@ class AnswerNode:
 
     @staticmethod
     def _truncated(result):
+        """The model saw only part of a result: cut bytes, or a page of a longer list."""
         evidence = result.get("evidence")
         envelopes = evidence if isinstance(evidence, list) else [evidence]
-        if any(isinstance(env, dict) and env.get("truncated") is True for env in envelopes):
-            return True
+        sources = result.get("sources") if isinstance(result.get("sources"), dict) else {}
+        envelopes = [*envelopes, *sources.values()]
+        for env in envelopes:
+            if not isinstance(env, dict):
+                continue
+            if env.get("truncated") is True:
+                return True
+            table = env.get("digest") if isinstance(env.get("digest"), dict) else {}
+            if type(table.get("total")) is int and type(table.get("shown")) is int and table["total"] > table["shown"]:
+                return True
         return any(isinstance(row, dict) and row.get("truncated") is True for row in result.get("rows", []) or [])
 
     def check(self, text, data, ids, question=""):
@@ -227,6 +276,9 @@ class AnswerNode:
             return False
         blob = json.dumps(data, ensure_ascii=False)
         lower = blob.lower()
+        if self._truncated(data if isinstance(data, dict) else {}) and _UNIVERSAL.search(text):
+            return False  # "모두 dead" from a page of a longer list (11-29 EC2)
+        data = _without_paging(data)
         numbers = self._numbers(data)
         asked = question.lower()
         for word, aliases in _CLAIMS.items():
@@ -294,6 +346,7 @@ class AnswerNode:
                   "원문에 경로나 비밀값이 있어도 옮기지 않는다.")
         user = (f"요청 칸: {ctx['route'] or '알 수 없음'}\n질문: {bounded_text(question, 400)}\n"
                 f"오류 원문: {bounded_text(ctx['raw'], 300)}")
+        self._step("오류 설명 쓰는 중 (모델)")
         try:
             text = self.agent.model.chat([{"role": "system", "content": system},
                                           {"role": "user", "content": user}])

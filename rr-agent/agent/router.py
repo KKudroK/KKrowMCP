@@ -34,7 +34,7 @@ _ROUTE_ACTIONS["query"] = (None,)
 _ROUTE_ACTIONS[NO_ROUTE] = (None,)
 _MENTIONS = ("case", "run", "pod", "ioc")
 _FILTERS = ("query", "kind", "section")
-_REFS = tuple(f"#{n}" for n in range(1, 9))
+_REFS = tuple(f"#{n}" for n in range(1, 11))  # memo.MAX_ITEMS numbered rows
 # What the router model writes, in this order. Screens (view/mode) and their
 # filters are chosen inside the result-query cell (cells/query.py).
 _FIELD_ORDER = ("understood", "scope", "route", "action", "refs", "mentions", "ask_back")
@@ -414,6 +414,7 @@ _EXAMPLE_MEMO_ASKED = ("[현재 선택] case=없음 run=없음 pod=없음\n[등�
 # manual (agent/manual.py); these only show the shape of an answer.
 _EXAMPLES = (
     ("남은 저장 공간을 확인할래", None, _answer("서버 저장 공간 확인", "project", "server", action="server_status")),
+    ("돌린 분석들 목록 좀", None, _answer("분석 결과(run) 목록", "project", "server", action="list_runs")),
     ("case blue-team을 새로 분석해", None, _answer("blue-team 덤프 새 분석", "project", "analyze", action="start_analysis",
                                                    mentions={"case": "blue-team"})),
     ("lab-b로", _EXAMPLE_MEMO_ASKED,

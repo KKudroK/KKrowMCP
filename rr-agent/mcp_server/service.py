@@ -14,14 +14,15 @@ from datetime import datetime, timezone
 
 from .audit import AuditStore
 from .config import Config, confined, identifier
-from .rrudrok_cli import RrudrokCLI
+from .digest import order, page, pod_label, summarize
+from .rrudrok_cli import CLIError, RrudrokCLI
 from .shaping import bounded, canonical, digest, redact, shape
 
 
 TOOL_ARGUMENTS = {
     "list_dumps": set(), "list_runs": set(), "server_status": set(),
     "check_case": {"case_id"}, "start_analysis": {"case_id","verify_hashes"},
-    "get_status": {"run_id"},
+    "get_status": {"run_id"}, "list_pods": {"run_id"},
     "get_result": {"run_id","view","pod","kind","query","section","limit","offset","pid","node","left","right","namespace","detail"},
     "get_audit": {"run_id","limit"}, "cleanup": {"target","dry_run"},
     "extract_iocs": {"run_id"}, "lookup_iocs": {"run_id","items"},
@@ -104,8 +105,10 @@ class Service:
                 raise ValueError("Unknown tool")
             if set(arguments)-TOOL_ARGUMENTS[name]:
                 raise ValueError("Unsupported tool arguments")
+            started=time.monotonic()
             result=getattr(self,name)(**arguments)
-            self.audit.record(name,redact(arguments,self.roots),result,status=result.get("status","ok") if isinstance(result,dict) else "ok")
+            self.audit.record(name,redact(arguments,self.roots),result,status=result.get("status","ok") if isinstance(result,dict) else "ok",
+                              elapsed_ms=int((time.monotonic()-started)*1000))
             return result
         except (ValueError,OSError,RuntimeError,TypeError,KeyError) as e:
             result={"status":"error","error":redact(str(e),self.roots)}
@@ -163,11 +166,16 @@ class Service:
         root=self.config.paths.dumps
         if root.is_dir(): names.update(p.name for p in root.iterdir() if p.is_dir() and not p.is_symlink() and not (hasattr(p,"is_junction") and p.is_junction()))
         entries=[]
+        runs=self.list_runs()["runs"]
         for name in sorted(names):
             try:
                 case=self._case(name)
                 data=json.loads(case.read_text(encoding="utf-8"))
-                entries.append({"case_id":name,"available":True,"nodes":len(data.get("nodes",[])),"pod_dumps":sum(len(n.get("pod_manifests",[])) for n in data.get("nodes",[]))})
+                mine=[r for r in runs if r.get("case_id")==name]
+                entry={"case_id":name,"available":True,"nodes":len(data.get("nodes",[])),"pod_dumps":sum(len(n.get("pod_manifests",[])) for n in data.get("nodes",[])),
+                       "runs":len(mine),"latest_run":({"run_id":mine[-1]["run_id"],"status":mine[-1]["status"]} if mine else None),
+                       "check":self._check_record(name)}
+                entries.append(entry)
             except (ValueError,OSError,json.JSONDecodeError) as e:
                 entries.append({"case_id":name,"available":False,"reason":redact(str(e),self.roots)})
         return {"status":"ok","cases":entries}
@@ -213,9 +221,27 @@ class Service:
             memory={k:int(v.split()[0])*1024 for k,v in (s.split(":",1) for s in meminfo.read_text().splitlines()) if k in {"MemTotal","MemAvailable"}}
         return {"status":"ok","disk":{"total":disk.total,"free":disk.free,"used":disk.used},"memory":memory,"jobs":self.list_runs()["runs"]}
 
+    def _check_file(self,case_id):
+        return confined(self.config.paths.state,self.config.paths.state/"checks"/(identifier(case_id)+".json"))
+
+    def _check_record(self,case_id):
+        """The last input check of this case (time and outcome), if one was run."""
+        try:
+            value=json.loads(self._check_file(case_id).read_text(encoding="utf-8"))
+            return {"at":value.get("at"),"passed":value.get("passed")} if isinstance(value,dict) else None
+        except (OSError,ValueError):
+            return None
+
     def check_case(self,case_id):
-        result=self.cli.check(self._case(case_id))
-        return {"status":"ok","case_id":case_id,"check":redact(result,self.roots)}
+        case=self._case(case_id)
+        try:
+            result=self.cli.check(case)
+        except CLIError:
+            atomic_json(self._check_file(case_id),{"at":time.time(),"passed":False})
+            raise
+        problems=isinstance(result,dict) and (result.get("valid") is False or result.get("ok") is False or bool(result.get("errors")))
+        atomic_json(self._check_file(case_id),{"at":time.time(),"passed":not problems})
+        return {"status":"ok","case_id":case_id,"check":redact(result,self.roots),"passed":not problems}
 
     def _request(self,action,details,private):
         token=secrets.token_urlsafe(24)
@@ -273,10 +299,46 @@ class Service:
         if type(offset) is not int or not 0<=offset<=1000000:raise ValueError("Invalid offset")
         status=self.get_status(run_id)
         if status["status"]!="complete":return {"status":"not_ready","run_id":run_id,"job_status":status["status"]}
-        data=self.cli.show(self._run(run_id),view,limit=limit,offset=offset,**kwargs)
-        evidence=shape(run_id,view,data,self.config.limits.result_bytes,self.roots,selector={**kwargs,"limit":limit,"offset":offset})
+        selector={**kwargs,"limit":limit,"offset":offset}
+        path=self._run(run_id)
+        try:
+            # Every row, so the digest counts the whole result (rrudrok JSON has
+            # no totals); the shown page is cut from it afterwards.
+            full=self.cli.show(path,view,limit=limit,offset=0,all=True,**kwargs)
+            shown=page(view,full,offset,limit)
+            table=summarize(view,full,selector)
+        except CLIError as exc:
+            if "raw result limit" not in str(exc):raise
+            # Too large to read whole: one page, and the digest says so.
+            full=self.cli.show(path,view,limit=limit,offset=offset,**kwargs)
+            shown=page(view,full,0,limit)
+            table={**summarize(view,full,selector),"partial":True}
+        if (kwargs.get("kind") or kwargs.get("query")) and table.get("total")==0:
+            # "memfd 있어?" → 0: say how many there are without the condition.
+            try:
+                base=self.cli.show(path,view,limit=1,offset=0,all=True,**{k:v for k,v in kwargs.items() if k not in ("kind","query")})
+                if isinstance(base,list):table["unfiltered_total"]=len(base)
+            except CLIError:
+                pass
+        evidence=shape(run_id,view,shown,self.config.limits.result_bytes,self.roots,selector=selector,summary=table,raw=full)
         self.audit.save_evidence(evidence)
         return {"status":"ok","evidence":evidence}
+
+    def list_pods(self,run_id):
+        """Every pod of a run with its UID: names repeat (a dead pod and its
+        replacement), so the agent selects pods by UID."""
+        status=self.get_status(run_id)
+        if status["status"]!="complete":return {"status":"not_ready","run_id":run_id,"job_status":status["status"]}
+        rows=self.cli.show(self._run(run_id),"pods",limit=1,offset=0,all=True)
+        pods=[]
+        for row in order("pods",rows if isinstance(rows,list) else []):
+            if not isinstance(row,dict) or not isinstance(row.get("pod_uid"),str):continue
+            pods.append({"uid":row["pod_uid"],"label":pod_label(row),"state":row.get("state"),
+                         "dumps":row.get("target_dump_count") if type(row.get("target_dump_count")) is int else 0,
+                         "live":row.get("live_proc_count") if type(row.get("live_proc_count")) is int else 0,
+                         "node":row.get("node_name")})
+        pods,truncated=bounded(redact(pods,self.roots),max(self.config.limits.result_bytes,32000))
+        return {"status":"ok","run_id":run_id,"pods":pods,"truncated":truncated}
 
     def get_evidence(self,run_id,evidence_id=None):
         self._run(run_id)

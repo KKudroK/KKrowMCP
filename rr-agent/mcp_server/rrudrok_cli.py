@@ -49,12 +49,13 @@ class RrudrokCLI:
     def check(self,case_file:Path):
         return self.run_json(["analyze","--case",case_file,"--check-inputs"])
 
-    def show(self, result_dir:Path, view:str, *, pod=None,kind=None,query=None,section=None,limit=50,offset=0,pid=None,node=None,left=None,right=None,namespace=None,detail=False):
+    def show(self, result_dir:Path, view:str, *, pod=None,kind=None,query=None,section=None,limit=50,offset=0,pid=None,node=None,left=None,right=None,namespace=None,detail=False,all=False):
         if view not in VIEWS:
             raise ValueError("Unsupported rrudrok view")
         if type(limit) is not int or not 1<=limit<=1000 or type(offset) is not int or offset<0:
             raise ValueError("Invalid pagination")
         args=["show","--out",str(result_dir),"--limit",str(limit),"--offset",str(offset)]
+        if all is True: args.append("--all")  # every row; the service counts and pages them
         for key,value in (("pod",pod),("node",node)):
             if value is not None: args += ["--"+key,selector(value,key)]
         if pid is not None:

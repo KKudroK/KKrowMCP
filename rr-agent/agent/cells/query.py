@@ -7,14 +7,19 @@ wrote it, then one short [도구 고르기] request. The model server has alread
 read everything but that request, so it only reads a few dozen tokens.
 
 The model answers two things, in this order:
+- screens: 1-3 analyzer commands (rrudrok show screens) with optional selectors
 - need: show (the chosen screens, as they are, answer the question; also
   several screens or a comparison screen such as diff/between) or
   investigate (follow a target from one screen into another, or combine
   values across screens to judge a reason or a ranking)
-- screens: 1-3 screens from the view manual, with optional selectors
 
-Code then runs show as fixed screens and investigate as CodeAct, with the
-screens as its starting hint. Code never guesses the need from the question.
+Commands come first (11-30): what to look at is the easier choice, and
+investigate needs at least two commands to follow or combine. A plan with one
+command is shown as it is: "memfd 흔적 있어?" took CodeAct 5 minutes for an
+answer one screen gives (11-29 EC2). Code then runs show as fixed screens
+(no model writes their text) and investigate as CodeAct, with the screens and
+their digests as its starting point. Code never guesses the need from the
+question words.
 The prompt avoids the word 분석 for this choice: it is everywhere else in the
 Korean prompt, and a choice called 분석 drew every answer to it (11-28 EC2).
 """
@@ -23,7 +28,7 @@ from __future__ import annotations
 import json
 
 from ..manual import KINDS, MAX_SCREENS, NEEDS, POD_SECTIONS, QUERY_VIEWS, VIEWS
-from ..router import NO_VIEW, ModelError
+from ..router import NO_VIEW, ModelError, RouteDecision
 
 SHOW, INVESTIGATE = NEEDS
 SELECTORS = ("kind", "query", "section")
@@ -36,10 +41,10 @@ def schema() -> dict:
                              "kind": {"type": "string", "enum": _ALL_KINDS},
                              "query": {"type": "string", "minLength": 1, "maxLength": 80},
                              "section": {"type": "string", "enum": list(POD_SECTIONS)}}}
-    # need first: the model judges the question before it picks screens.
-    return {"type": "object", "additionalProperties": False, "required": ["need", "screens"],
-            "properties": {"need": {"type": "string", "enum": list(NEEDS)},
-                           "screens": {"type": "array", "minItems": 1, "maxItems": MAX_SCREENS, "items": screen}}}
+    # Commands first, then the need: investigate is for two or more commands.
+    return {"type": "object", "additionalProperties": False, "required": ["screens", "need"],
+            "properties": {"screens": {"type": "array", "minItems": 1, "maxItems": MAX_SCREENS, "items": screen},
+                           "need": {"type": "string", "enum": list(NEEDS)}}}
 
 
 def _screen(item) -> dict:
@@ -75,7 +80,12 @@ def parse_plan(raw: str) -> dict:
         screen = _screen(item)
         if screen not in screens:
             screens.append(screen)
-    return {"need": value["need"], "mode": "codeact" if value["need"] == INVESTIGATE else "fixed", "screens": screens}
+    need = value["need"]
+    plan = {"need": need, "mode": "codeact" if need == INVESTIGATE else "fixed", "screens": screens}
+    if need == INVESTIGATE and len(screens) < 2:
+        # One command has nothing to follow or combine: show it as it is.
+        plan.update(need=SHOW, mode="fixed", asked=INVESTIGATE)
+    return plan
 
 
 def describe(screen: dict) -> str:
@@ -87,8 +97,8 @@ def describe(screen: dict) -> str:
 def request(state: dict, matched=None) -> str:
     """The short follow-up turn: only what changed after the router answered."""
     from ..memo import clean
-    focus = (state.get("focus") or {}).get("pod")
-    lines = ["[도구 고르기] 바로 위 질문에 쓸 화면을 도구 고르기 규칙에 따라 고른다. need와 screens만 쓴다.",
+    focus = (state.get("focus") or {}).get("pod_label") or (state.get("focus") or {}).get("pod")
+    lines = ["[도구 고르기] 바로 위 질문에 쓸 화면을 도구 고르기 규칙에 따라 고른다. screens와 need만 쓴다.",
              "[현재 선택] run={} pod={}".format(clean(state.get("run_id"), 40) if state.get("run_id") else "없음",
                                             clean(focus, 60) if focus else "없음")]
     if matched:
@@ -138,6 +148,9 @@ def run(agent, decision):
         return {"status": "clarification",
                 "message": "어떤 결과를 볼까요? 요약, 파드 목록, 변조 흔적, 통신, 세션, 타임라인 중에서 알려 주세요."}
     matched = (getattr(agent, "targets", None) or {}).get("matched")
+    step = getattr(agent, "step", None)
+    if callable(step):
+        step("분석기 명령 고르는 중 (모델)")
     try:
         plan = pick(agent.model, _base_messages(agent), request(agent.state, matched))
     except ModelError:
@@ -147,7 +160,15 @@ def run(agent, decision):
     agent.query_plan = plan
     if plan["mode"] == "codeact":
         _record(agent, decision, "codeact", NO_VIEW, {})
-        return query_codeact.run(agent, decision)
+        # The planned screens first: their digests are CodeAct's starting point.
+        seed = []
+        for screen in plan["screens"]:
+            screen_decision = RouteDecision("query", view=screen["view"],
+                                            filters={key: screen[key] for key in SELECTORS if screen.get(key)})
+            result = query_fixed.run(agent, screen_decision)
+            if result.get("status") == "ok" and isinstance(result.get("evidence"), dict):
+                seed.append(result)
+        return query_codeact.run(agent, decision, seed=seed)
     screens = plan["screens"]
     first = screens[0]
     _record(agent, decision, "fixed", first["view"], {key: first[key] for key in SELECTORS if first.get(key)})

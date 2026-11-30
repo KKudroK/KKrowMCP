@@ -21,10 +21,17 @@ class PresentationTests(unittest.TestCase):
         self.assertIn("조회 실패", render_result({"status": "error", "cases": [], "error": "/data/private/password"}))
         self.assertIsNone(render_result({"cases": []}))
 
-    def test_registered_case_does_not_claim_verified_raw_inputs(self):
+    def test_registered_case_shows_its_recorded_check_and_runs(self):
+        # 11-29 EC2: every dump said "원본 입력 검사 전", whatever had happened.
         text = render_result({"status": "ok", "cases": [{"case_id": "lab", "available": True, "nodes": 1, "pod_dumps": 3}]})
-        self.assertIn("원본 입력 검사 전", text)
+        self.assertNotIn("검사 전", text)
         self.assertIn("Pod 덤프 3개", text)
+        text = render_result({"status": "ok", "cases": [
+            {"case_id": "lab", "available": True, "nodes": 1, "pod_dumps": 3, "check": {"at": 0, "passed": True},
+             "runs": 2, "latest_run": {"run_id": "lab-2", "status": "complete"}},
+            {"case_id": "new", "available": True, "nodes": 1, "pod_dumps": 0, "check": None, "runs": 0, "latest_run": None}]})
+        self.assertIn("lab: 등록됨 · 입력 검사 통과(01-01 09:00) · 분석 2건(최근: 완료)", text)
+        self.assertIn("new: 등록됨 · 입력 검사 기록 없음 · 분석 기록 없음", text)
 
     def test_failed_case_and_untrusted_names_do_not_leak_paths(self):
         text = render_result({"status": "ok", "cases": [{"case_id": "/data/private", "available": False, "reason": "password=abc"}]})
@@ -58,6 +65,10 @@ class PresentationTests(unittest.TestCase):
         self.assertIn("감사 기록: 최근 2건", text)
         self.assertIn("결과 조회: 성공 · lab-1", text)
         self.assertIn("시각 확인 불가 사람 승인: 거절", text)
+        text = render_result({"status": "ok", "records": [
+            {"at": 1795673000.0, "tool": "get_result", "status": "ok", "run_id": "lab-1", "elapsed_ms": 1530,
+             "arguments": '{"run_id":"lab-1","view":"pod","pod":"uid-1","section":"net","limit":10}'}]})
+        self.assertIn("결과 조회 (파드 상세 · section=net · 파드 지정): 성공 · 1.5초 · lab-1", text)
         self.assertNotIn("/data/private", text)
         self.assertNotIn("print(1)", text)
         text = render_result({"status": "ok", "case_id": "lab-a", "check": {"warnings": []}})

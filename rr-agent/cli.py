@@ -37,6 +37,57 @@ def _warm_up(agent):
     print(f"\n모델 준비 완료 ({time.monotonic() - started:.0f}초)" if ready else "\n모델을 미리 올리지 못했습니다. 첫 질문이 느릴 수 있습니다.")
 
 
+class Progress:
+    """Prints what the agent is doing while a question runs, with elapsed seconds.
+
+    A model call on CPU takes tens of seconds; without this the screen stayed
+    blank for minutes (11-29). A stage that runs long is repeated every
+    `every` seconds so the analyst can see the agent is still working."""
+
+    def __init__(self, stream=None, every=20):
+        import time
+        self._time = time.monotonic
+        self.stream = stream
+        self.every = every
+        self.lock = threading.Lock()
+        self.turn = None
+        self.stage = None
+        self.changed = None
+        self.stopped = threading.Event()
+
+    def _print(self, text):
+        print(text, file=self.stream or sys.stdout, flush=True)
+
+    def begin(self):
+        with self.lock:
+            self.turn, self.stage, self.changed = self._time(), None, self._time()
+
+    def __call__(self, text):
+        with self.lock:
+            if self.turn is None:
+                return
+            self.stage, self.changed = text, self._time()
+            self._print(f"  · {self.changed - self.turn:4.0f}초  {text}")
+
+    def end(self):
+        with self.lock:
+            if self.turn is not None and self.stage is not None:
+                self._print(f"  · {self._time() - self.turn:4.0f}초  끝")
+            self.turn = self.stage = None
+
+    def heartbeat(self):
+        while not self.stopped.wait(2):
+            with self.lock:
+                now = self._time()
+                if self.turn is not None and self.stage and now - self.changed >= self.every:
+                    self.changed = now
+                    self._print(f"  · {now - self.turn:4.0f}초  아직 {self.stage}")
+
+    def start(self):
+        threading.Thread(target=self.heartbeat, name="rr-agent-progress", daemon=True).start()
+        return self
+
+
 def _close(service):
     close = getattr(service, "close", None)
     if close is not None:
@@ -70,12 +121,19 @@ def main(argv=None):
             _close(service)
         print(f"설정을 읽을 수 없습니다: {exc}", file=sys.stderr)
         return 2
+    progress = Progress(stream=sys.stderr if args.json else None).start()
+    agent.progress = progress
     if args.once is not None:
         try:
-            result = agent.handle(args.once)
+            progress.begin()
+            try:
+                result = agent.handle(args.once)
+            finally:
+                progress.end()
             print(json.dumps(result, ensure_ascii=False, indent=2)) if args.json else _display(result)
             return 1 if result.get("status") == "error" else 0
         finally:
+            progress.stopped.set()
             _close(service)
     print("rr-agent · /help 도움말 · /use RUN_ID 결과 선택 · /quit 종료")
     if args.offline:
@@ -105,7 +163,11 @@ def main(argv=None):
                     question = read("rr> ").strip()
                     if question in ("/quit", "/exit", "quit", "exit"):
                         break
-                    result = agent.handle(question)
+                    progress.begin()
+                    try:
+                        result = agent.handle(question)
+                    finally:
+                        progress.end()
                     if args.json:
                         print(json.dumps(result, ensure_ascii=False, indent=2))
                     else:
@@ -113,7 +175,11 @@ def main(argv=None):
                     if result.get("status") == "approval_required":
                         consent = read("이 작업을 실행할까요? [y/N] ").strip().lower() == "y"
                         # Only this explicit UI response reaches the approval API.
-                        result = agent.resume_approval(consent)
+                        progress.begin()
+                        try:
+                            result = agent.resume_approval(consent)
+                        finally:
+                            progress.end()
                         print(json.dumps(result, ensure_ascii=False, indent=2)) if args.json else _display(result)
                 except (EOFError, KeyboardInterrupt):
                     print()
@@ -122,6 +188,7 @@ def main(argv=None):
                     break
         finally:
             stopped.set()
+            progress.stopped.set()
             monitor_thread.join(timeout=1)
             _close(service)
     return 0

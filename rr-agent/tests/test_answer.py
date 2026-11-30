@@ -85,14 +85,23 @@ class AnswerNodeTests(unittest.TestCase):
         self.assertIn("drive-t1190-manual-20261126", result["message"])
         self.assertEqual(len(self.model.messages), 1)  # router only
 
-    def test_query_answer_is_model_written_and_keeps_observation_note(self):
+    def test_query_screen_is_not_model_written(self):
         text = "세션 조회에서 host_pid 1624의 session_id sess:20:core가 MEDIUM으로 기록돼 있습니다 [E-0123456789abcdef]"
         agent = self.agent([route(view="sessions"), text])
         agent.handle("/use drive-1")
         result = agent.handle("세션 뭐 나왔어?")
-        self.assertEqual(result["answer_node"], "model")
-        self.assertTrue(result["message"].startswith(text))
+        self.assertEqual(result["answer_node"], "fixed")
+        self.assertNotIn(text, result["message"])
         self.assertIn("인과관계", result["message"])
+
+    def test_checker_rejects_paging_numbers_and_claims_about_all_rows(self):
+        node = self.agent([]).answer
+        data = {"evidence": {"id": "E-0123456789abcdef", "selector": {"limit": 30, "offset": 0},
+                             "digest": {"total": 27, "shown": 10}, "data": [{"state": "dead"}] * 10}}
+        ids = ["E-0123456789abcdef"]
+        self.assertFalse(node.check("파드 30개가 보입니다 [E-0123456789abcdef]", data, ids))
+        self.assertFalse(node.check("파드는 모두 dead입니다 [E-0123456789abcdef]", data, ids))
+        self.assertTrue(node.check("파드는 27개입니다 [E-0123456789abcdef]", data, ids))
 
     def test_invented_numbers_ids_or_claims_fall_back_to_fields(self):
         for bad in ("세션 3개가 확인됐습니다 [E-0123456789abcdef]",          # number not in result
