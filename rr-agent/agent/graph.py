@@ -17,6 +17,7 @@ from .state import AgentState, initial_state
 _REFERENCE = re.compile(r"(?<![A-Za-z0-9])(?:[DCS]-[A-Za-z0-9_-]+|E-[a-f0-9]{16})(?![A-Za-z0-9])")
 # At least one letter or digit (Latin, Hangul syllable or jamo); otherwise
 # there is nothing for the router to read.
+_IOC_WORDS = re.compile(r"\bioc\b|\biocs\b|침해\s*지표|공개\s*지표|공인\s*ip|공개\s*ip", re.I)
 _CONTENT = re.compile(r"[0-9A-Za-z\u3131-\u318E\uAC00-\uD7A3]")
 
 
@@ -255,6 +256,11 @@ class InvestigationAgent:
             memo.load_catalog(self)  # once per session; real names for the memo
             self.step("질문 해석 중 (모델: 어느 칸인지)")
         decision = self.router.route(question, self.state)
+        if decision.route == "query" and _IOC_WORDS.search(question):
+            # The route's own name: "공개 IOC 뭐 있어? 외부 조회 말고" was read as
+            # a summary question (12-01 EC2). Extraction only; a lookup still
+            # needs its own explicit request and approval.
+            decision.route, decision.action = "ioc", "extract_iocs"
         self.state["route"] = decision.route
         self._decision = decision
         if decision.scope != "project":

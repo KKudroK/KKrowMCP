@@ -218,6 +218,20 @@ class AnswerNodeTests(unittest.TestCase):
         self.assertIn("아직 외부로 보내지 않았습니다", result["message"])
 
 
+    def test_ioc_words_go_to_extraction_even_when_routed_as_a_result_question(self):
+        # 12-01 EC2: "공개 IOC 뭐 있어? 외부 조회 말고" was routed to query (summary).
+        service = FakeService()
+        original = service.call
+        service.call = lambda name, args: ({"status": "ok", "run_id": "drive-1", "items": [],
+                                            "scanned": ["between"], "failed": []}
+                                           if name == "extract_iocs" else original(name, args))
+        agent = self.agent([route(route="query", action=None)], service)
+        agent.handle("/use drive-1")
+        result = agent.handle("공개 IOC 뭐 있어? 외부 조회 말고")
+        self.assertEqual(agent.state["route"], "ioc")
+        self.assertIn("훑은 결과(run 전체)", result["message"])
+        self.assertNotIn("lookup_iocs", [name for name, _ in service.calls])
+
     def test_offline_never_uses_model_and_errors_show_reason(self):
         service = FakeService()
         service.errors["list_dumps"] = "rrudrok exited with status 3"

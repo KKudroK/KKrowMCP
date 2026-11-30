@@ -43,6 +43,12 @@ class GroundingTests(unittest.TestCase):
                           "httpd로 이름을 바꾼 프로세스 보여 줘")
         self.assertEqual(grounded["screens"], [{"view": "drift", "query": "httpd", "kind": "identity_mismatch"}])
 
+    def test_named_kind_replaces_a_screen_that_cannot_show_it(self):
+        # 12-01 EC2 (v10 run): the model chose the pod list for this question.
+        grounded = ground(plan({"view": "pods"}), "httpd로 이름을 바꾼 프로세스 보여 줘")
+        self.assertEqual(grounded["screens"], [{"view": "drift", "kind": "identity_mismatch"}])
+        self.assertIn("pods → drift", grounded["adjusted"][0])
+
     def test_search_word_not_in_the_question_is_dropped(self):
         grounded = ground(plan({"view": "drift", "query": "xmrig"}), "변조 흔적 보여 줘")
         self.assertEqual(grounded["screens"], [{"view": "drift"}])
