@@ -138,6 +138,9 @@ class ScreenTests(unittest.TestCase):
         self.assertIn("'없었다'는 뜻은 아닙니다", empty)
         drift = render_result(self.get("drift"))
         self.assertIn("변조 흔적 16건", drift)
+        # A kind the question did not ask for still shows the whole count.
+        some = render_result(self.get("drift", kind="unlinked_artifact"))
+        self.assertIn("변조 흔적 6건\n조건 없이 보면 변조 흔적 16건입니다.", some)
         self.assertIn("종류: identity_mismatch 10 · unlinked_artifact 6", drift)
         self.assertNotIn("SECRET-PREVIEW", drift)
 
