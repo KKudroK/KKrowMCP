@@ -144,19 +144,30 @@ class MessageTests(unittest.TestCase):
 class StyleTests(unittest.TestCase):
     """One color rule for every answer (agent/style.py docstring)."""
 
-    def test_answer_starts_with_a_line_and_lines_are_spaced_without_a_frame(self):
+    def test_a_blank_line_and_the_label_start_the_answer_with_no_line_across(self):
+        # 12-01: the user dropped the line; the blank line and the label are enough.
         text = style.render("■ 변조 흔적 [E-0123456789abcdef]\n1. memfd_fileless · HIGH", color=False, width=60)
-        lines = text.splitlines()
-        self.assertTrue(lines[0].startswith("── 답 ──"))
-        self.assertEqual(lines[1:], ["■ 변조 흔적 [E-0123456789abcdef]", "", "1. memfd_fileless · HIGH"])
+        self.assertEqual(text.splitlines(), ["", "[답변]", "■ 변조 흔적 [E-0123456789abcdef]", "", "1. memfd_fileless · HIGH"])
+        self.assertNotIn("─", text)
         self.assertNotIn("│", text)
         self.assertNotIn("\x1b[", text)
 
-    def test_kind_of_answer_sets_the_start_line(self):
-        self.assertIn("── 확인 필요", style.render("어떤 파드를 볼까요?", tone="clarification"))
-        self.assertIn("\x1b[1;31m── 처리 못 함", style.render("요청을 처리하지 못했습니다.", tone="error", color=True))
+    def test_the_label_carries_the_color_of_the_kind(self):
+        lines = {tone: style.render("x", tone=tone, color=True).splitlines()
+                 for tone in ("ok", "clarification", "approval_required", "error", "notice")}
+        self.assertTrue(all(v[0] == "" for v in lines.values()))
+        self.assertIn("\x1b[1;" + style.ACCENT + "m[답변]", lines["ok"][1])
+        self.assertIn("\x1b[1;" + style.AMBER + "m[확인 필요]", lines["clarification"][1])
+        self.assertIn("\x1b[1;" + style.AMBER + "m[승인 필요]", lines["approval_required"][1])
+        self.assertIn("\x1b[1;" + style.RED + "m[처리 못 함]", lines["error"][1])
         self.assertEqual(style.tone_of({"status": "approval_required"}), "approval_required")
         self.assertEqual(style.tone_of({"status": "unverified"}), "ok")
+
+    def test_every_role_the_cli_uses_has_a_color(self):
+        # 12-01: prompt and progress were dropped from the palette; a color
+        # terminal would have failed on the first prompt.
+        for role in ("prompt", "progress", "title", "dim", "accent", "label", "label_warn", "error"):
+            self.assertTrue(style.paint("x", role, True).startswith("\x1b["))
 
     def test_every_category_of_the_screen_gets_the_same_color(self):
         result = {"status": "ok", "evidence": {"digest": {"groups": {"drift_kind": {
@@ -165,25 +176,25 @@ class StyleTests(unittest.TestCase):
         self.assertEqual(cats, {"unlinked_artifact", "writable_container_artifact", "memfd_fileless"})
         line = style.style_line("종류: unlinked_artifact 61 · writable_container_artifact 20 · memfd_fileless 1", True, cats)
         for value in cats:
-            self.assertIn("\x1b[35m" + value + "\x1b[0m", line)
+            self.assertIn("\x1b[" + style.ACCENT + "m" + value + "\x1b[0m", line)
         long = "T1036.005 Match Legitimate Resource Name or Location"
-        self.assertIn("\x1b[35m" + long[:39] + "…\x1b[0m", style.style_line("기법: " + long[:39] + "… 1", True, {long}))
+        self.assertIn("\x1b[" + style.ACCENT + "m" + long[:39] + "…\x1b[0m", style.style_line("기법: " + long[:39] + "… 1", True, {long}))
         # A process name that contains a category word is not colored as one.
-        self.assertNotIn("\x1b[35m", style.style_line("2. httpd · /memfd:pyloose_x", True, {"pyloose_x"}))
+        self.assertNotIn("\x1b[" + style.ACCENT, style.style_line("2. httpd · /memfd:pyloose_x", True, {"pyloose_x"}))
 
-    def test_only_grades_written_by_rrudrok_are_red_yellow_green(self):
+    def test_only_grades_written_by_rrudrok_are_red_amber_green(self):
         line = style.style_line("3. conntrack_snat_egress · a → b · HIGH", True, {"conntrack_snat_egress"})
-        self.assertIn("\x1b[1;31mHIGH", line)
-        self.assertIn("\x1b[33mMEDIUM", style.style_line("1. x · MEDIUM", True))
-        self.assertIn("\x1b[32mcomplete", style.style_line("분석 상태: complete", True))
+        self.assertIn("\x1b[1;" + style.RED + "mHIGH", line)
+        self.assertIn("\x1b[" + style.AMBER + "mMEDIUM", style.style_line("1. x · MEDIUM", True))
+        self.assertIn("\x1b[" + style.GREEN + "mcomplete", style.style_line("분석 상태: complete", True))
         self.assertNotIn("\x1b[", style.style_line("4. x · LOW", True).split("4.")[1].replace("\x1b[0m", ""))
 
     def test_roles_title_number_note_limit_reference(self):
         self.assertTrue(style.style_line("■ 제목", True).startswith("\x1b[1m■ 제목"))
-        self.assertTrue(style.style_line("12. 행", True).startswith("\x1b[36m12.\x1b[0m"))
-        self.assertEqual(style.style_line("※ 관측값입니다.", True), "\x1b[2m※ 관측값입니다.\x1b[0m")
-        self.assertTrue(style.style_line("이 조건으로 조회된 항목이 0건입니다.", True).startswith("\x1b[33m"))
-        self.assertIn("\x1b[2m[E-0123456789abcdef]", style.style_line("■ 변조 흔적 [E-0123456789abcdef]", True))
+        self.assertTrue(style.style_line("12. 행", True).startswith("\x1b[1m12.\x1b[0m"))
+        self.assertEqual(style.style_line("※ 관측값입니다.", True), "\x1b[" + style.GRAY + "m※ 관측값입니다.\x1b[0m")
+        self.assertTrue(style.style_line("이 조건으로 조회된 항목이 0건입니다.", True).startswith("\x1b[" + style.AMBER + "m"))
+        self.assertIn("\x1b[" + style.GRAY + "m[E-0123456789abcdef]", style.style_line("■ 변조 흔적 [E-0123456789abcdef]", True))
 
     def test_korean_wraps_by_terminal_columns(self):
         parts = style.wrap("1. " + "가" * 50, 40)
@@ -199,6 +210,20 @@ class StyleTests(unittest.TestCase):
 
 
 class CLITests(unittest.TestCase):
+    def test_cli_prints_with_color_on(self):
+        import io
+        from contextlib import redirect_stdout
+        import cli
+        cli.LOOK.update(color=True, spaced=True)
+        try:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                cli._display({"status": "clarification", "message": "어떤 파드를 볼까요?"})
+                cli.Progress()._print("  ·    1초  질문 해석 중")
+            self.assertIn("[확인 필요]", out.getvalue())
+        finally:
+            cli.LOOK.update(color=False)
+
     def test_one_failing_question_does_not_end_the_session(self):
         import cli
 

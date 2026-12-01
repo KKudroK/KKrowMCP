@@ -5,28 +5,33 @@ memo, reports) stays plain text. Color follows --color (auto: only on a
 terminal and when NO_COLOR is not set).
 
 Layout
-    rr> 변조 흔적 전체 보여 줘          the question, as typed (prompt in cyan)
-      ·   21초  분석기 명령 고르는 중    progress (dim)
-    ── 답 ─────────────────────────     where the answer starts (color = kind of answer)
+    rr> 변조 흔적 전체 보여 줘          the question, as typed
+      ·   21초  분석기 명령 고르는 중    progress (gray)
+                                        a blank line: where the answer starts
+    [답변]                              the kind of answer, in its color
     ■ 변조 흔적 [E-…]                   lines of the answer, a blank line between them
-    ...
+No line across the screen (12-01: the user dropped it; the blank line and the
+label are enough to tell the question from the answer).
 
-Color rule: color says what ROLE a piece of text has. It never says that we
-think a value is good or bad; the only red/yellow/green values are grades
-rrudrok (or the job) itself wrote.
+Palette: one accent (steel blue), three grade colors, gray. 256-color codes
+so the tones look the same on every terminal theme (12-01: the 16-color
+cyan/magenta/yellow mix looked off).
 
     role                                   color
-    where the answer starts ── 답 ──       cyan; 확인 필요·승인 필요 yellow; 처리 못 함 red
-    screen title ■                         bold
-    row numbers 1. 2. (can be pointed at)  cyan
-    category values of this screen         magenta, every value the same
+    [답변] [알림]                          steel blue
+    [확인 필요] [승인 필요]                amber
+    [처리 못 함]                           soft red
+    screen title ■, row numbers            bold
+    category values of this screen         steel blue, every value the same
       (the values in this screen's 요약표: drift_kind, chain_kind, protocol, state, ...)
-    grades written by rrudrok / the job    HIGH·CRITICAL·failed·observed·실패 red,
-                                           MEDIUM·partial·insufficient_evidence·일부 결과 yellow,
-                                           complete·완료 green (LOW stays plain)
-    a sentence about the answer's limits   yellow (0건, 조회 실패, 일부만, 버전·형식 안내)
-    notes ※, evidence IDs, progress        dim
+    grades written by rrudrok / the job    HIGH·CRITICAL·failed·observed·실패 soft red,
+                                           MEDIUM·partial·insufficient_evidence·일부 결과 amber,
+                                           complete·완료 sage green (LOW stays plain)
+    a sentence about the answer's limits   amber (0건, 조회 실패, 일부만, 버전·형식 안내)
+    notes ※, evidence IDs, progress        gray
     everything else                        plain
+Color never says that we think a value is good or bad: only grades rrudrok
+or the job wrote are red, amber or green.
 """
 from __future__ import annotations
 
@@ -37,11 +42,15 @@ import sys
 import unicodedata
 
 RESET = "\x1b[0m"
-CODES = {"accent": "1;36", "title": "1", "number": "36", "category": "35", "high": "1;31", "medium": "33",
-         "done": "32", "limit": "33", "dim": "2", "error": "1;31"}
-# The kind of answer decides the color of the line where it starts.
-TONES = {"ok": "accent", "clarification": "limit", "approval_required": "limit", "error": "error", "notice": "accent"}
-LABELS = {"ok": "답", "clarification": "확인 필요", "approval_required": "승인 필요", "error": "처리 못 함", "notice": "알림"}
+ACCENT, AMBER, RED, GREEN, GRAY = "38;5;110", "38;5;179", "38;5;167", "38;5;108", "38;5;245"
+CODES = {"accent": ACCENT, "prompt": "1;" + ACCENT, "title": "1", "number": "1", "category": ACCENT,
+         "high": "1;" + RED, "medium": AMBER, "done": GREEN, "limit": AMBER, "dim": GRAY, "progress": GRAY,
+         "error": "1;" + RED, "label": "1;" + ACCENT, "label_warn": "1;" + AMBER}
+# The kind of answer: its label under the answer line, and the label's color.
+TONES = {"ok": "label", "clarification": "label_warn", "approval_required": "label_warn", "error": "error",
+         "notice": "label"}
+LABELS = {"ok": "답변", "clarification": "확인 필요", "approval_required": "승인 필요", "error": "처리 못 함",
+          "notice": "알림"}
 
 # Grades rrudrok or the job wrote, by level. Word boundaries keep them from matching inside names.
 GRADE_WORDS = (("high", ("HIGH", "CRITICAL", "failed", "observed", "실패", "중단됨")),
@@ -194,11 +203,9 @@ def wrap(line: str, width: int) -> list[str]:
     return out
 
 
-def header(tone: str, color: bool, width: int) -> str:
-    """── 답 ──────  : where the answer starts, in the color of its kind."""
-    label = LABELS.get(tone, tone)
-    rule = "── " + label + " " + "─" * max(4, min(width, 72) - cells(label) - 4)
-    return paint(rule, TONES.get(tone, "accent"), color)
+def header(tone: str, color: bool, width: int | None = None) -> list[str]:
+    """A blank line, then [답변] / [확인 필요] / ... in its color."""
+    return ["", paint(f"[{LABELS.get(tone, tone)}]", TONES.get(tone, "label"), color)]
 
 
 def tone_of(result) -> str:
@@ -208,9 +215,9 @@ def tone_of(result) -> str:
 
 def render(text: str, *, color: bool = False, spaced: bool = True, width: int | None = None,
            tone: str = "ok", cats: set[str] = frozenset()) -> str:
-    """The whole answer: the start line, then each line (a blank line between lines when spaced)."""
+    """The whole answer: a blank line and the label, then each line (a blank line between lines when spaced)."""
     width = width or shutil.get_terminal_size((100, 24)).columns
-    out = [header(tone, color, width)]
+    out = header(tone, color, width)
     previous_blank = True
     for line in (text or "").splitlines():
         if not line.strip():
