@@ -68,6 +68,21 @@ VIEW_WORDS = {"chains": ("연결 근거", "체인"), "timeline": ("타임라인"
               "requests": ("go http 요청", "http 요청"), "diff": ("레플리카 비교",),
               "attack": ("att&ck", "attack", "mitre", "공격 기법", "기법")}
 QUERY_VIEWS = ("secrets", "drift")
+# Words that ask for the whole run. A pod picked in an earlier question then
+# does not narrow this one (it stays picked): "전체 요약 보여 줘" after an
+# api-gateway question showed api-gateway's sessions only (12-01 RS01).
+WHOLE_RUN_WORDS = ("전체", "모든 파드", "파드 전부", "클러스터", "whole run", "all pods")
+# Things rrudrok keeps under another name: (view, search word, why, words in a
+# question). Code adds this search next to the question's own words, so both
+# screens are shown. An LD_PRELOAD rootkit writes /etc/ld.so.preload, but
+# rrudrok keeps the library that file loads, not the file: "ld.so.preload 흔적"
+# found 0 rows while /usr/local/lib/libprocesshider.so (writable_container_artifact,
+# held by the masquerading bioset) was there, the only .so of 547 rows (12-01 RS01).
+RELATED_QUERIES = (
+    ("drift", ".so", "LD_PRELOAD로 올라가는 공유 라이브러리",
+     ("ld.so.preload", "ld_preload", "ld preload", "preload", "프리로드", "공유 라이브러리", "라이브러리 주입",
+      "shared object", "shared librar")),
+)
 # What a result question needs, decided by the model: show = the chosen screens
 # as they are answer it; investigate = follow or combine evidence (CodeAct).
 # English on purpose: the Korean prompt says 분석 everywhere (분석 실행, 분석

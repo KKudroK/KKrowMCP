@@ -25,6 +25,9 @@ _IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
 _IPV6 = re.compile(r"(?<![\w:])(?:[0-9a-fA-F]{0,4}:){2,}[0-9a-fA-F:.]{0,39}(?![\w:])")
 _DOMAIN = re.compile(r"(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\Z")
 _PRIVATE_SUFFIXES = (".local", ".internal", ".localhost", ".invalid", ".test", ".example", ".onion", ".svc")
+# Rule metadata rrudrok writes, not something seen in memory: an ATT&CK row's
+# technique.url made attack.mitre.org the only "public indicator" (12-01 RS01).
+_REFERENCE_KEYS = frozenset({"technique", "techniques"})
 PROVIDERS = ("virustotal", "abuseipdb", "malwarebazaar")
 _KEY_NAMES = {"virustotal": "VIRUSTOTAL_API_KEY", "abuseipdb": "ABUSEIPDB_API_KEY", "malwarebazaar": "MALWAREBAZAAR_API_KEY"}
 
@@ -110,7 +113,8 @@ def extract_iocs(evidence: list[dict]) -> list[dict]:
             return
         if isinstance(node, dict):
             for key, value in node.items():
-                visit(value, str(key), evidence_id)
+                if key not in _REFERENCE_KEYS:
+                    visit(value, str(key), evidence_id)
         elif isinstance(node, list):
             for value in node:
                 visit(value, field, evidence_id)

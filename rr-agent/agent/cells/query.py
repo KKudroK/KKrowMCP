@@ -27,7 +27,8 @@ from __future__ import annotations
 
 import json
 
-from ..manual import KIND_WORDS, KINDS, MAX_SCREENS, NEEDS, POD_SECTIONS, QUERY_VIEWS, VIEW_WORDS, VIEWS
+from ..manual import (KIND_WORDS, KINDS, MAX_SCREENS, NEEDS, POD_SECTIONS, QUERY_VIEWS, RELATED_QUERIES, VIEW_WORDS,
+                      VIEWS)
 from ..router import NO_VIEW, ModelError, RouteDecision
 
 SHOW, INVESTIGATE = NEEDS
@@ -160,6 +161,12 @@ def ground(plan: dict, question: str) -> dict:
             else:
                 changes.append(f"질문이 말한 화면 추가({wanted})")
                 screens = [new, *screens][:MAX_SCREENS]
+    # A search for what rrudrok keeps under another name, next to the question's own words.
+    for view, query, why, words in RELATED_QUERIES:
+        new = {"view": view, "query": query}
+        if any(word in text for word in words) and new not in screens and len(screens) < MAX_SCREENS:
+            screens.append(new)
+            changes.append(f"관련 검색어로 한 번 더 조회({view}, query={query}: {why})")
     grounded = dict(plan, screens=screens)
     if changes:
         grounded["adjusted"] = changes
