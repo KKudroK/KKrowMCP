@@ -28,16 +28,30 @@ def run(agent, decision):
         if value:
             args[key] = value
     # A pod the analyst named or pointed at was matched into focus by resolve
-    # (its UID when known: names repeat).
-    if agent.state["focus"].get("pod") and decision.view not in ("summary", "pods", "diff", "nodes"):
-        args["pod"] = agent.state["focus"]["pod"]
+    # (its UID when known: names repeat). A question that asks for the whole
+    # run, without naming a pod itself, is not narrowed by a pod picked earlier.
+    focus = agent.state["focus"].get("pod")
+    whole_run = bool(focus) and _asks_whole_run(agent)
+    if focus and not whole_run and decision.view not in ("summary", "pods", "diff", "nodes"):
+        args["pod"] = focus
     if decision.view == "pod" and "pod" not in args:
         return _which_pod(agent)
     result = agent.call("get_result", args)
     if "pod" in args and isinstance(result.get("evidence"), dict):
         # Shown on the screen: which pod this result was narrowed to, by name.
         result["evidence"]["scope"] = {"pod": agent.state["focus"].get("pod_label") or args["pod"]}
+    elif whole_run and decision.view not in ("summary", "pods", "diff", "nodes", "pod") \
+            and isinstance(result.get("evidence"), dict):
+        result["evidence"]["scope"] = {"whole_run": agent.state["focus"].get("pod_label") or focus}
     return result
+
+
+def _asks_whole_run(agent) -> bool:
+    from ..manual import WHOLE_RUN_WORDS
+    if (getattr(agent, "targets", None) or {}).get("pod_named"):
+        return False  # "api-gateway 세션 전체": the pod this question names
+    question = (agent.state.get("question") or "").lower()
+    return any(word in question for word in WHOLE_RUN_WORDS)
 
 
 def run_screens(agent, screens):

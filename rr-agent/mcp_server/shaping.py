@@ -63,8 +63,11 @@ def redact(value, roots=(), *, secret_context=False):
 
 # Long provenance fields dropped from shown rows when the rows would not fit
 # otherwise. The evidence hash still covers the complete rrudrok result.
+# "conditions": an ATT&CK row's rule checks, 1.8–2.6 KB each; 4 techniques
+# showed as "4건 중 3건". "data_artifacts", "payload_summary": up to 2.9 KB of a
+# chain row; the 연결 근거 screen showed "15건 중 8건" (12-01 RS01).
 HEAVY = ("basis", "decrypted_basis", "sightings", "api_usage", "stack_argv", "active_syscalls", "code_anomalies",
-         "environ")
+         "environ", "conditions", "data_artifacts", "payload_summary")
 _MIN_ROWS = 10
 
 

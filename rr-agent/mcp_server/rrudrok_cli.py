@@ -56,7 +56,9 @@ class RrudrokCLI:
             raise ValueError("Invalid pagination")
         args=["show","--out",str(result_dir),"--limit",str(limit),"--offset",str(offset)]
         if all is True: args.append("--all")  # every row; the service counts and pages them
-        for key,value in (("pod",pod),("node",node)):
+        # `show pod` takes its Pod as the selector only: rrudrok 1.0.1 refuses
+        # "--pod X pod X" ("Specify the Pod once"; 12-01 RS01, every Pod question failed).
+        for key,value in (("pod",None if view=="pod" else pod),("node",node)):
             if value is not None: args += ["--"+key,selector(value,key)]
         if pid is not None:
             if type(pid) is not int or pid<1: raise ValueError("Invalid host PID")

@@ -205,6 +205,7 @@ def resolve(agent, decision):
                 if note:
                     targets.setdefault("matched", []).append(note)
             select_pod(agent.state, check_selection("pod", uid or label), uid, label)
+            targets["pod_named"] = True
     question = agent.state.get("question") or ""
     for kind in ("case", "run", "pod"):
         said = decision.mentions.get(kind)
@@ -230,6 +231,7 @@ def resolve(agent, decision):
             if note:
                 targets.setdefault("matched", []).append(note)
             select_pod(agent.state, check_selection("pod", uid or hit), uid, label)
+            targets["pod_named"] = True
             continue
         _select(agent, kind, check_selection(kind, hit))
     if decision.mentions.get("ioc") and said_in(decision.mentions["ioc"], question):

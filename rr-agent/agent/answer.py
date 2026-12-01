@@ -352,8 +352,8 @@ class AnswerNode:
 
     def _explain_error(self, question, ctx):
         system = ("너는 포렌식 도구의 오류를 분석가에게 한국어 한두 문장으로 알린다. 오류 원문에 있는 내용만 말하고 "
-                  "원인을 추측하거나 성공했다고 말하지 않는다. 할 수 있으면 다음에 할 일을 한 문장 덧붙인다. "
-                  "원문에 경로나 비밀값이 있어도 옮기지 않는다.")
+                  "원인을 추측하거나 성공했다고 말하지 않는다. 다음에 할 일은 오류 원문에 나온 것만 쓰고, "
+                  "원문에 없는 명령어는 쓰지 않는다. 원문에 경로나 비밀값이 있어도 옮기지 않는다.")
         user = (f"요청 칸: {ctx['route'] or '알 수 없음'}\n질문: {bounded_text(question, 400)}\n"
                 f"오류 원문: {bounded_text(ctx['raw'], 300)}")
         self._step("오류 설명 쓰는 중 (모델)")
@@ -364,5 +364,11 @@ class AnswerNode:
             return None
         text = safe_evidence(text if isinstance(text, str) else "").strip()
         if not text or len(text) > 400 or "<|" in text or re.search(r"완료(?:했|되었)|성공(?:했|하였)", text):
+            return None
+        # A command the error never named is made up: "`kubectl get pods -n stratum-mock`로 확인"
+        # for a dump that has no cluster to ask (12-01 RS01). The fixed text shows the error instead.
+        raw = ctx["raw"].lower()
+        spans = re.findall(r"`([^`]+)`", text) + re.findall(r"kubectl[^,.。]*", text, re.I)
+        if any(span.strip().lower() not in raw for span in spans):
             return None
         return text
