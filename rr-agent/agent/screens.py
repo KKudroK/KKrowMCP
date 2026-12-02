@@ -24,8 +24,10 @@ TITLES = {"summary": "전체 요약", "nodes": "노드", "pods": "파드 목록"
           "activities": "행위", "timeline": "타임라인", "log": "커널 로그", "find": "전체 검색",
           "anomalies": "코드 이상", "goroutines": "고루틴", "objects": "런타임 객체", "conntrack": "conntrack",
           "buffers": "데이터 버퍼", "carved": "카빙 조각", "diagnostics": "진단", "inputs": "입력", "coverage": "수집 범위",
-          "flow": "호출 흐름"}
-UNITS = {"pods": "개", "nodes": "개", "code": "개"}
+          "flow": "호출 흐름", "socket-filters": "소켓 필터", "files": "파일",
+          "open-files": "열린 파일", "namespaces": "네임스페이스",
+          "bindings": "런타임 객체와 커널 자원 연결", "vmas": "메모리 매핑"}
+UNITS = {"pods": "개", "nodes": "개", "code": "개", "socket-filters": "개"}
 # rr-agent section of the pod dossier → (Korean name, lists whose rows are shown).
 SECTIONS = {"tree": ("프로세스", ("processes",)), "net": ("통신", ("peer_relations", "sockets")),
             "sessions": ("세션", ("sessions",)), "secrets": ("비밀정보", ("secrets",)),
@@ -40,7 +42,11 @@ GROUP_NAMES = {"state": "상태", "drift_kind": "종류", "secret_kind": "종류
                "status": "상태", "lifecycle": "상태", "temporal_state": "시점", "entry_kind": "종류", "verb": "동사",
                "indicator_kind": "종류", "source_table": "나온 곳", "access_kind": "종류", "severity": "심각도",
                "diff_category": "종류", "dialect": "언어", "level": "수준", "entity_kind": "대상",
-               "anomaly_kind": "종류", "status_label": "상태", "stage": "단계"}
+               "anomaly_kind": "종류", "status_label": "상태", "stage": "단계",
+               "buffer_kind": "버퍼 종류", "direction": "방향", "artifact_kind": "조각 종류",
+               "fs_type": "파일시스템", "object_kind": "객체 종류", "category": "분류",
+               "ns_kind": "네임스페이스 종류", "runtime_family": "런타임", "resource_kind": "자원 종류",
+               "binding_kind": "연결 근거", "perms": "권한"}
 SUMMARY_LINES = (  # (Korean label, digest count key) per line of the summary screen
     (("노드", "nodes"), ("파드", "pods"), ("파드 관측", "pod_observations"), ("프로세스", "processes")),
     (("소켓", "sockets"), ("통신 관계", "peer_relations"), ("세션", "sessions"), ("conntrack", "conntrack")),
@@ -103,6 +109,35 @@ def _endpoint(row, prefix):
     return pod_label(row, prefix) or v(row.get(prefix + "endpoint"), 50) or v(row.get(prefix + "node"), 40)
 
 
+def _address(row, prefix):
+    ip = v(row.get(prefix + "_ip"), 46)
+    port = v(row.get(prefix + "_port"), 6)
+    if ip and port and ":" in ip:
+        return f"[{ip}]:{port}"
+    return _join(ip, port, sep=":")
+
+
+def _owners(row):
+    owners = row.get("owners")
+    if not isinstance(owners, list):
+        return ""
+    return ", ".join(_join(v(o.get("comm"), 24),
+                          _pid(o.get("host_pid") if "host_pid" in o else o.get("pid")),
+                          v(o.get("pod_name"), 40), sep=" ")
+                     for o in owners[:3] if isinstance(o, dict)).strip(", ")
+
+
+def _size(value):
+    return f"{value}바이트" if type(value) is int and value >= 0 else None
+
+
+def _filter_line(row):
+    count = row.get("insn_count")
+    return _join(v(row.get("filter_kind"), 20), f"{count}개 명령" if type(count) is int else None,
+                 v(row.get("node_name") or row.get("node_id"), 45), v(row.get("sock_addr"), 24),
+                 _owners(row), v(row.get("summary"), 160))
+
+
 def line(view: str, row, kind: str | None = None) -> str:
     """One row as one line; kind names the list a pod dossier row came from."""
     if not isinstance(row, dict):
@@ -119,13 +154,21 @@ def line(view: str, row, kind: str | None = None) -> str:
                      "삭제됨" if row.get("unlinked") is True else None,
                      f"{size}바이트" if type(size) is int and size > 0 else None, pod_label(row))
     if key == "secrets":
+        if not row.get("secret_kind") and row.get("location_kind"):
+            return _join(v(row.get("location_kind"), 30), v(row.get("pod_name"), 60),
+                         v(row.get("node_id"), 40), _pid(row.get("host_pid")))
         origin = pod_label(row, "origin_") or v(row.get("origin_pod_name"), 60)
         spread = [t for t, k in (("여러 파드", "cross_pod_spread"), ("여러 노드", "cross_node_spread"),
                                  ("가진 곳이 출처와 다름", "holder_mismatch")) if row.get(k) is True]
+        sightings = row.get("sightings")
+        locations = list(dict.fromkeys(location for item in sightings
+                                       if isinstance(item, dict) and
+                                       (location := pod_label(item) or v(item.get("node_id"), 40)))) \
+            if isinstance(sightings, list) else []
         return _join(v(row.get("secret_kind"), 30), v(row.get("jwt_service_account"), 50),
                      f"출처 {origin}" if origin else None,
                      f"목격 {row['sighting_count']}회" if type(row.get("sighting_count")) is int else None,
-                     ", ".join(spread) or None)
+                     ", ".join(spread) or None, "관측 위치 " + ", ".join(locations) if locations else None)
     if key == "sessions":
         what = _join(v(row.get("protocol"), 16), v(row.get("method"), 10), v(row.get("host_header"), 40),
                      v(row.get("path_or_uri"), 50), v(row.get("status_code"), 6), v(row.get("tls_sni"), 40), sep=" ")
@@ -146,13 +189,68 @@ def line(view: str, row, kind: str | None = None) -> str:
                      v(row.get("protocol"), 10), v(row.get("service_vip"), 40) and f"VIP {v(row.get('service_vip'), 40)}",
                      v(row.get("tier"), 24))
     if key == "sockets":
-        src = _join(v(row.get("src_ip"), 40), v(row.get("src_port"), 6), sep=":")
-        dst = _join(v(row.get("dst_ip"), 40), v(row.get("dst_port"), 6), sep=":")
-        owners = [o for o in row.get("owners") or [] if isinstance(o, dict)]
-        owner = ", ".join(_join(v(o.get("comm"), 20), _pid(o.get("host_pid") if "host_pid" in o else o.get("pid")), sep=" ")
-                          for o in owners[:2])
-        return _join(v(row.get("protocol"), 10), _join(src, dst, sep=" → ") or v(row.get("unix_path"), 60), v(row.get("state"), 16),
-                     owner or None)
+        if "filter_index" in row or "insn_count" in row:
+            return _filter_line(row)
+        src, dst = (_address(row, side) for side in ("src", "dst"))
+        filters = row.get("filters")
+        filter_text = " / ".join(_filter_line(item) for item in filters[:2] if isinstance(item, dict)) \
+            if isinstance(filters, list) else ""
+        return _join(v(row.get("protocol"), 10), _join(src, dst, sep=" → ") or v(row.get("unix_path"), 60),
+                     v(row.get("state"), 16), _owners(row), filter_text)
+    if key == "conntrack":
+        original = _join(_address(row, "orig_src"), _address(row, "orig_dst"), sep=" → ")
+        reply = _join(_address(row, "reply_src"), _address(row, "reply_dst"), sep=" → ")
+        return _join(v(row.get("protocol"), 12), original, f"응답 {reply}" if reply else None,
+                     "주소 변환 관측" if row.get("translated") is True else None, v(row.get("node_id"), 40))
+    if key == "buffers":
+        return _join(v(row.get("buffer_kind"), 24), v(row.get("direction"), 16),
+                     v(row.get("temporal_state"), 18), _size(row.get("byte_length")),
+                     v(row.get("comm"), 24), _pid(row.get("host_pid")), pod_label(row))
+    if key == "carved":
+        return _join(v(row.get("artifact_kind"), 28), _size(row.get("byte_length")),
+                     v(row.get("carve_id"), 30), v(row.get("process_key"), 40), v(row.get("node_id"), 40))
+    if key == "files":
+        pages = row.get("cached_pages")
+        return _join(v(row.get("path"), 75), v(row.get("fs_type"), 20), _size(row.get("size_bytes")),
+                     "링크 해제" if row.get("unlinked") is True else None,
+                     f"캐시 {pages}페이지" if type(pages) is int else None, v(row.get("status"), 20))
+    if key == "open-files":
+        fd = row.get("fd")
+        return _join(f"fd {fd}" if type(fd) is int else None, v(row.get("kind"), 20),
+                     v(row.get("path") or row.get("sk_addr"), 70), v(row.get("comm"), 24),
+                     _pid(row.get("host_pid")), pod_label(row))
+    if key == "objects":
+        return _join(v(row.get("type_name"), 70), v(row.get("object_kind"), 20), v(row.get("category"), 20),
+                     v(row.get("object_id"), 34), _pid(row.get("host_pid")), pod_label(row))
+    if key == "goroutines":
+        return _join(v(row.get("goid"), 18), v(row.get("status_label"), 20), v(row.get("waitreason"), 32),
+                     v(row.get("top_func_name"), 70), _pid(row.get("host_pid")), pod_label(row))
+    if key == "diagnostics":
+        return _join(v(row.get("severity"), 16), v(row.get("stage"), 26), v(row.get("code"), 36),
+                     v(row.get("message"), 95), v(row.get("node_id"), 40))
+    if key == "namespaces":
+        inode = v(row.get("ns_inum"), 24)
+        matches = row.get("matching_pods")
+        locations = ", ".join(label for item in matches if (label := v(item, 65))) if isinstance(matches, list) else ""
+        more = row.get("matching_pod_count")
+        if locations and type(more) is int and more > len(matches):
+            locations += f" 외 {more - len(matches)}개"
+        return _join(v(row.get("ns_kind"), 20), f"inode {inode}" if inode else None,
+                     "호스트 초기 네임스페이스" if row.get("is_host_init") is True else None,
+                     f"프로세스 {row['process_count']}개" if type(row.get("process_count")) is int else None,
+                     v(row.get("node_id"), 40), f"같은 netns의 파드 {locations}" if locations else None)
+    if key == "bindings":
+        fd = row.get("fd")
+        return _join(v(row.get("runtime_family"), 16), v(row.get("object_id"), 40),
+                     v(row.get("resource_kind"), 20), f"fd {fd}" if type(fd) is int else None,
+                     _join(v(row.get("local_endpoint"), 40), v(row.get("remote_endpoint"), 40), sep=" → ")
+                     or v(row.get("file_path") or row.get("sock_addr"), 60), v(row.get("binding_kind"), 30))
+    if key == "vmas":
+        return _join(_join(v(row.get("start_va"), 24), v(row.get("end_va"), 24), sep="–"),
+                     v(row.get("perms"), 12), v(row.get("path"), 64),
+                     "익명" if row.get("is_anonymous") is True else None,
+                     "링크 해제" if row.get("unlinked") is True else None,
+                     _pid(row.get("host_pid")), pod_label(row))
     if key == "processes":
         proc = row.get("process") if isinstance(row.get("process"), dict) else row
         return _join(_join(_pid(proc.get("host_pid")), v(proc.get("comm"), 24), sep=" "), v(proc.get("exe_path"), 70),
@@ -331,11 +429,21 @@ def digest_lines(view: str, table: dict) -> list[str]:
     if view == "drift" and type(table.get("unlinked")) is int:
         extra.append(f"삭제된 채 남은 파일 {table['unlinked']}")
     if view == "secrets":
-        for key, label in (("cross_pod", "여러 파드에서 보인 것"), ("holder_mismatch", "가진 곳이 출처와 다른 것")):
+        for key, label in (("cross_pod", "여러 파드에서 보인 것"), ("cross_node", "여러 노드에서 보인 것"),
+                           ("holder_mismatch", "가진 곳이 출처와 다른 것")):
             if type(table.get(key)) is int:
                 extra.append(f"{label} {table[key]}")
     if extra and table.get("total") != 0:
         lines.append(" · ".join(extra))
+    if type(table.get("filter_total")) is int and not table.get("socket_filter_list"):
+        lines.append(f"이 소켓들의 필터 {table['filter_total']}개")
+    for group in table.get("filter_lengths") or []:
+        if not isinstance(group, dict):
+            continue
+        nodes = ", ".join(value for node in group.get("nodes", []) if (value := v(node, 55)))
+        lines.append(_join(f"명령어 {group.get('instructions')}개인 필터 {group.get('count')}개", nodes))
+    if table.get("other_filter_lengths"):
+        lines.append(f"이외 명령어 수 {table['other_filter_lengths']}종")
     flagged = [f"pid {f.get('pid')} {v(f.get('comm'), 30) or '?'}({', '.join(f.get('flags') or [])})"
                for f in table.get("flagged") or [] if isinstance(f, dict)]
     if flagged:
@@ -439,8 +547,13 @@ def render_screen(envelope: dict, start: int = 1) -> tuple[str, int]:
     view = envelope.get("view")
     table = envelope.get("digest") if isinstance(envelope.get("digest"), dict) else {}
     selector = envelope.get("selector") if isinstance(envelope.get("selector"), dict) else {}
-    condition = ", ".join(f"{key}={v(selector[key], 40)}" for key in ("kind", "query", "section") if selector.get(key))
-    title = TITLES.get(view, "결과") + (f" ({condition})" if condition else "")
+    conditions = [f"{key}={v(selector[key], 40)}" for key in ("kind", "query", "section", "node", "pid") if selector.get(key)]
+    options = selector.get("option") or ()
+    if isinstance(options, (list, tuple)) and options:
+        conditions.append("option=" + "+".join(text for opt in options if (text := v(opt, 30))))
+    condition = ", ".join(conditions)
+    display_view = "socket-filters" if view == "sockets" and table.get("socket_filter_list") else view
+    title = TITLES.get(display_view, "결과") + (f" ({condition})" if condition else "")
     # A pod picked earlier narrows every later screen; say so on the screen
     # (11-30 EC2: "변조 흔적 2건" was one pod's, the run had 16).
     scope = envelope.get("scope") if isinstance(envelope.get("scope"), dict) else {}
@@ -448,7 +561,7 @@ def render_screen(envelope: dict, start: int = 1) -> tuple[str, int]:
     if pod_scope:
         title += f" · 파드 {v(pod_scope, 120)}만"
     lines = [f"■ {title} [{envelope.get('id')}]"]
-    lines.extend(digest_lines(view, table))
+    lines.extend(digest_lines(display_view, table))
     data = envelope.get("data")
     if view == "code" and isinstance(data, dict) and isinstance(data.get("pseudocode"), list):
         lines.extend(code_lines(data))
@@ -469,6 +582,13 @@ def render_screen(envelope: dict, start: int = 1) -> tuple[str, int]:
     elif rows and type(total) is int and total > len(rows):
         order = " (중요한 순: Pod 덤프 → 살아 있는 프로세스 → 이름 있는 파드)" if view == "pods" else ""
         lines.append(f"전체 {total}건 중 {len(rows)}건 표시{order}. 나머지는 조건(종류·파드·검색어)을 붙여 물어봐 주세요.")
+    if view == "namespaces" and "host" in options:
+        if any("matching_pods" in row for _, row in rows):
+            lines.append("같은 노드·네임스페이스 inode에서 연결된 파드 관측값입니다. Kubernetes 설정 확인은 별도입니다.")
+        elif selector.get("kind") == "net":
+            lines.append("호스트 네트워크 네임스페이스 관측값입니다. 파드의 네임스페이스 연결 정보는 별도 확인이 필요합니다.")
+    if view in ("buffers", "carved", "objects") and rows:
+        lines.append("내용에 자격증명이나 개인 데이터가 섞일 수 있어 유형과 출처를 표시합니다.")
     if pod_scope:
         lines.append("선택된 파드만 본 결과입니다. run 전체를 보려면 /pod 만 입력해 파드 선택을 풀어 주세요.")
     elif scope.get("whole_run"):

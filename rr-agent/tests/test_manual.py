@@ -1,8 +1,12 @@
 """The analyzer manual must describe only what rr-agent can actually pass to rrudrok."""
+import json
 import unittest
+from types import SimpleNamespace
 
 from agent import manual
-from agent.cells.query import describe, parse_plan, schema
+from agent.cells.query import describe, ground, parse_plan, schema
+from agent.cells.query_fixed import run
+from agent.router import RouteDecision
 from mcp_server import rrudrok_cli
 
 
@@ -26,6 +30,10 @@ class ManualTests(unittest.TestCase):
                 self.assertIn(kind, manual.VIEW_MANUAL)
         for section in manual.POD_SECTIONS:
             self.assertIn(section, manual.VIEW_MANUAL)
+        for view, options in rrudrok_cli.OPTIONS.items():
+            self.assertEqual(set(manual.OPTION_WORDS[view]), set(options))
+            for option in options:
+                self.assertIn(option, manual.VIEW_MANUAL)
 
     def test_router_and_tool_choice_share_one_prefix_with_both_manuals(self):
         import inspect
@@ -72,6 +80,49 @@ class ManualTests(unittest.TestCase):
                     '{"need":"show","screens":[{"view":"a"},{"view":"b"},{"view":"c"},{"view":"d"}]}', "[]"):
             with self.subTest(raw=raw), self.assertRaises((ValueError, TypeError)):
                 parse_plan(raw)
+
+    def test_options_refer_to_the_current_question(self):
+        cases = (
+            ({"view": "sockets", "option": ["filters", "timewait"], "query": "4042"},
+             "PID 4042의 소켓 목록 보여 줘", {"view": "sockets"}),
+            ({"view": "sockets", "option": ["unlinked"]},
+             "3306 포트의 연결 보여 줘", {"view": "sockets", "query": "3306"}),
+            ({"view": "pods"}, "페이지 캐시에 남은 삭제 파일 있어?",
+             {"view": "files", "option": ["unlinked", "cached"]}),
+            ({"view": "sockets"}, "45.9.150.36 연결 흔적 아직 남아 있어?",
+             {"view": "conntrack", "query": "45.9.150.36"}),
+            ({"view": "between"}, "같은 토큰이 여러 파드에 있어?",
+             {"view": "secrets", "option": ["cross_pod", "sightings"]}),
+            ({"view": "processes", "query": "mysql"}, "종료된 mysql 프로세스 있어?",
+             {"view": "processes", "kind": "exited_slab", "query": "mysql"}),
+        )
+        for item, question, expected in cases:
+            with self.subTest(question=question):
+                parsed = parse_plan(json.dumps({"need": "show", "screens": [item]}))
+                self.assertEqual(ground(parsed, question)["screens"], [expected])
+
+    def test_cbpf_filter_owner_is_scoped_to_one_node_and_host_pid(self):
+        for nodes in (["edge"], ["edge", "app"]):
+            calls = []
+
+            def call(tool, args):
+                calls.append((tool, args))
+                if tool == "find_rows":
+                    return {"status": "ok", "matched": len(nodes),
+                            "evidence": {"data": [{"node_id": node, "host_pid": 4042,
+                                                  "comm": "pkt-observer"} for node in nodes]}}
+                return {"status": "ok", "evidence": {}}
+
+            agent = SimpleNamespace(call=call, state={"run_id": "r1", "focus": {},
+                                                      "question": "pkt-observer에 붙은 cBPF 보여 줘"})
+            result = run(agent, RouteDecision("query", view="sockets", filters={"option": ["filters"]}))
+            with self.subTest(nodes=nodes):
+                if len(nodes) == 1:
+                    self.assertEqual(result["status"], "ok")
+                    self.assertEqual((calls[1][1]["node"], calls[1][1]["pid"]), ("edge", 4042))
+                else:
+                    self.assertEqual(result["status"], "clarification")
+                    self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":

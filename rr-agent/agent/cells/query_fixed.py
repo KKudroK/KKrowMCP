@@ -1,8 +1,21 @@
 """Fixed screens: one rrudrok view per call, selectors checked by the cell."""
-from ..manual import POD_VIEWS
+import re
+
+from mcp_server.rrudrok_cli import GLOBAL_FILTERS
+
+from ..manual import POD_VIEWS, SELECTORS, WHOLE_RUN_WORDS
 from ..router import VIEWS, RouteDecision, safe_text
 
-_SELECTORS = ("kind", "query", "section")
+_PID_LABELS = (
+    re.compile(r"(?<![\w-])(?:host\s+)?pid\b\s*[:=]?\s*([1-9][0-9]{0,9})(?![\w.:/])", re.I),
+    re.compile(r"(?<![\w.:/])([1-9][0-9]{0,9})\s*(?:번\s*)?pid\b", re.I),
+)
+_OWNER = re.compile(
+    r"(?<![\w./-])([A-Za-z_][A-Za-z0-9_.-]{1,63})"
+    r"(?:에\s*붙은|가\s*(?:열고\s*있는|연\s*파일)|의\s+(?:c?bpf|필터|(?:go\s+)?객체)|"
+    r"\s+(?:go\s+객체|(?:프로세스\s+)?c?bpf))",
+    re.I,
+)
 
 
 def _which_pod(agent):
@@ -16,6 +29,62 @@ def _which_pod(agent):
             "message": f"어떤 파드를 볼까요? 있는 파드: {shown}. 이름을 넣어 다시 말씀하거나 /pod namespace/name 으로 골라 주세요."}
 
 
+def _process_scope(agent, args):
+    """Use an explicit PID, or resolve a named owner to one observed process."""
+    view = args["view"]
+    if "pid" not in GLOBAL_FILTERS.get(view, ()):
+        return None
+    question = agent.state.get("question") or ""
+    pids = {int(pid) for pattern in _PID_LABELS for pid in pattern.findall(question) if int(pid) <= 2**31 - 1}
+    if len(pids) > 1:
+        return {"status": "clarification", "message": "조회할 PID를 하나 골라 주세요."}
+    if pids:
+        args["pid"] = pids.pop()
+        return None
+    if view not in {"bindings", "open-files"} and not (view == "sockets" and "filters" in args.get("option", ())):
+        return None
+    names = list(dict.fromkeys(_OWNER.findall(question)))
+    if len(names) != 1:
+        return None
+    process_name = names[0]
+    # Linux's comm may contain only the first 15 bytes of this ASCII name.
+    comm = process_name[:15]
+    match = agent.call("find_rows", {"run_id": args["run_id"], "view": "processes", "query": comm,
+                                     "fields": ["comm", "host_pid", "node_id", "node_name", "node"], "limit": 20,
+                                     **({"pod": args["pod"]} if args.get("pod") else {})})
+    if match.get("status") != "ok":
+        return match
+    rows = (match.get("evidence") or {}).get("data") or []
+    identities = set()
+    for row in rows:
+        if not isinstance(row, dict) or str(row.get("comm", "")).casefold() != comm.casefold():
+            continue
+        node = row.get("node_id") or row.get("node_name") or row.get("node")
+        pid = row.get("host_pid")
+        if type(pid) is int and pid > 0 and (node is None or isinstance(node, str)):
+            identities.add((node, pid))
+    matched = match.get("matched")
+    if len(identities) != 1 or type(matched) is not int or matched > len(rows):
+        candidates = ", ".join(f"{safe_text(node or '노드 미확인')} PID {pid}"
+                               for node, pid in sorted(identities, key=lambda pair: (pair[0] or "", pair[1]))[:6])
+        hint = f" 확인된 후보: {candidates}." if candidates else ""
+        return {"status": "clarification",
+                "message": f"{safe_text(process_name)}의 PID를 하나로 확인할 수 없습니다.{hint} 파드나 PID를 지정해 주세요."}
+    node, args["pid"] = identities.pop()
+    if node:
+        args["node"] = node
+    elif not args.get("pod"):
+        return {"status": "clarification",
+                "message": f"{safe_text(process_name)}의 노드 범위가 확인되지 않습니다. 파드를 지정해 주세요."}
+    if str(args.get("query", "")).casefold() in {process_name.casefold(), comm.casefold()}:
+        args.pop("query")
+    targets = getattr(agent, "targets", None)
+    if isinstance(targets, dict):
+        targets.setdefault("matched", []).append(f"{safe_text(process_name)} · PID {args['pid']}" +
+                                                 (f" · {safe_text(node)}" if node else ""))
+    return None
+
+
 def run(agent, decision):
     if not agent.state["run_id"]:
         return agent.need_run()
@@ -24,7 +93,7 @@ def run(agent, decision):
     from ..screens import ROWS
     # The screen numbers ROWS rows; the digest counts the whole result anyway.
     args = {"run_id": agent.state["run_id"], "view": decision.view, "limit": ROWS, "offset": 0}
-    for key in _SELECTORS:
+    for key in SELECTORS:
         value = decision.filters.get(key)
         if value:
             args[key] = value
@@ -32,12 +101,15 @@ def run(agent, decision):
     # (its UID when known: names repeat). A question that asks for the whole
     # run, without naming a pod itself, is not narrowed by a pod picked earlier.
     focus = agent.state["focus"].get("pod")
-    whole_run = bool(focus) and _asks_whole_run(agent)
+    whole_run = bool(focus) and _asks_whole_run(agent, decision.view, args.get("option", ()))
     # Only views that rrudrok narrows by pod (--pod) get the selected pod.
     if focus and not whole_run and (decision.view in POD_VIEWS or decision.view == "pod"):
         args["pod"] = focus
     if decision.view == "pod" and "pod" not in args:
         return _which_pod(agent)
+    early = _process_scope(agent, args)
+    if early is not None:
+        return early
     unit = (getattr(agent, "targets", None) or {}).get("code_unit")
     if decision.view == "code" and isinstance(unit, dict) and unit.get("unit"):
         # "2번 코드 보여 줘" after a list of functions: that function, in that process.
@@ -79,12 +151,12 @@ def _code_by_process(agent, args, result):
     return result
 
 
-def _asks_whole_run(agent) -> bool:
-    from ..manual import WHOLE_RUN_WORDS
+def _asks_whole_run(agent, view=None, options=()) -> bool:
     if (getattr(agent, "targets", None) or {}).get("pod_named"):
         return False  # "api-gateway 세션 전체": the pod this question names
     question = (agent.state.get("question") or "").lower()
-    return any(word in question for word in WHOLE_RUN_WORDS)
+    cross_scope = view in ("secrets", "between") and bool({"cross_pod", "cross_node"}.intersection(options))
+    return cross_scope or any(word in question for word in WHOLE_RUN_WORDS)
 
 
 def run_screens(agent, screens):
@@ -95,7 +167,7 @@ def run_screens(agent, screens):
     results = []
     for screen in screens:
         decision = RouteDecision("query", view=screen["view"],
-                                 filters={key: screen[key] for key in _SELECTORS if screen.get(key)})
+                                 filters={key: screen[key] for key in SELECTORS if screen.get(key)})
         result = run(agent, decision)
         if result.get("status") == "clarification":
             return result  # e.g. which pod: one question, before any partial answer

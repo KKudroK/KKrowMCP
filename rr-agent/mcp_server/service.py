@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import json
 import os
@@ -15,16 +16,16 @@ from datetime import datetime, timezone
 from .audit import AuditStore
 from .config import Config, confined, identifier
 from .digest import ALL_POD_LISTS, POD_LISTS, order, page, pod_label, pod_part, shown_lists, summarize
-from .rrudrok_cli import CLIError, RrudrokCLI, error_text
-from .shaping import bounded, canonical, digest, redact, shape
+from .rrudrok_cli import CLIError, RrudrokCLI, error_text, option_arguments
+from .shaping import bounded, canonical, digest, redact, shape, view_metadata
 
 
 TOOL_ARGUMENTS = {
     "list_dumps": set(), "list_runs": set(), "server_status": set(),
     "check_case": {"case_id"}, "start_analysis": {"case_id","verify_hashes"},
     "get_status": {"run_id"}, "list_pods": {"run_id"},
-    "get_result": {"run_id","view","pod","kind","query","section","limit","offset","pid","node","detail","unit"},
-    "find_rows": {"run_id","view","where","fields","limit","pod","kind","query","section"},
+    "get_result": {"run_id","view","pod","kind","query","section","option","limit","offset","pid","node","detail","unit"},
+    "find_rows": {"run_id","view","where","fields","limit","pod","kind","query","section","option","pid","node"},
     "get_audit": {"run_id","limit"}, "cleanup": {"target","dry_run"},
     "extract_iocs": {"run_id"}, "lookup_iocs": {"run_id","items"},
     "get_evidence": {"run_id","evidence_id"},
@@ -328,6 +329,9 @@ class Service:
     def get_result(self,run_id,view="summary",limit=50,offset=0,**kwargs):
         if type(limit) is not int or not 1<=limit<=self.config.limits.max_rows:raise ValueError("Invalid row limit")
         if type(offset) is not int or not 0<=offset<=1000000:raise ValueError("Invalid offset")
+        options = kwargs.get("option")
+        option_arguments(view, options)
+        socket_filters = view == "sockets" and "filters" in (options or ())
         status=self.get_status(run_id)
         if status["status"]!="complete":return {"status":"not_ready","run_id":run_id,"job_status":status["status"]}
         self._check_view(view)
@@ -351,7 +355,16 @@ class Service:
             table={**summarize(view,full,selector),"partial":True}
         if view=="find":
             shown=self._find_values(shown)
-        if (kwargs.get("kind") or kwargs.get("query")) and isinstance(full,list) and view!="find":
+        raw = full
+        if socket_filters and not table.get("partial") and not (kwargs.get("pod") or kwargs.get("pid")):
+            shown, resolved = self._filter_owners(path, full, shown)
+            if resolved:
+                raw = {"rows": full, "socket_entities": resolved}
+        if view == "namespaces" and "host" in (options or ()) and kwargs.get("kind") == "net":
+            shown, pod_rows = self._host_network_pods(path, shown, kwargs.get("node"))
+            if pod_rows is not None:
+                raw = {"rows": full, "pod_netns_observations": pod_rows}
+        if (kwargs.get("kind") or kwargs.get("query")) and isinstance(full,list) and view!="find" and not socket_filters:
             # How many without the condition: "memfd 있어?" → 0 of 16, and a
             # kind the question did not ask for (11-30 EC2: "타임라인 보여 줘"
             # got kind=sandbox, 2 of 76) shows its whole count beside it.
@@ -360,15 +373,101 @@ class Service:
                 if isinstance(base,list):table["unfiltered_total"]=len(base)
             except (CLIError,ValueError):
                 pass
-        evidence=shape(run_id,view,shown,self.config.limits.result_bytes,self.roots,selector=selector,summary=table,raw=full,
+        evidence=shape(run_id,view,shown,self.config.limits.result_bytes,self.roots,selector=selector,summary=table,raw=raw,
                        protect=shown_lists(view,selector))
         self.audit.save_evidence(evidence)
         return {"status":"ok","evidence":evidence}
 
+    def _host_network_pods(self, path, shown, node):
+        """Join saved pod and host network-namespace observations on the same node."""
+        if not isinstance(shown, list) or not shown:
+            return shown, None
+        try:
+            pods = self.cli.show(path, "pods", limit=1, offset=0, all=True, **({"node": node} if node else {}))
+        except (CLIError, ValueError):
+            return shown, None
+        if not isinstance(pods, list):
+            return shown, None
+        by_namespace = {}
+        sources = []
+        for pod in pods:
+            if not isinstance(pod, dict):
+                continue
+            uid, node_id, inode = (pod.get(k) for k in ("pod_uid", "node_id", "netns_inum"))
+            label = pod_label(pod)
+            if not label or not isinstance(uid, str) or not isinstance(node_id, str) or type(inode) is not int:
+                continue
+            by_namespace.setdefault((node_id, inode), {})[uid] = label
+            sources.append({"pod_uid": uid, "node_id": node_id, "netns_inum": inode, "pod": label})
+        out = []
+        for row in shown:
+            if not isinstance(row, dict) or row.get("ns_kind") != "net" or row.get("is_host_init") is not True:
+                out.append(row)
+                continue
+            node_id, inode = row.get("node_id"), row.get("ns_inum")
+            if not isinstance(node_id, str) or type(inode) is not int:
+                out.append(row)
+                continue
+            matches = by_namespace.get((node_id, inode), {})
+            out.append({**row, "matching_pods": list(matches.values())[:4], "matching_pod_count": len(matches)})
+        return out, sources
+
+    def _filter_owners(self, path, full, shown):
+        """Attach corroborated owners to uncommon flat filter rows on this page."""
+        lookup = getattr(self.cli, "socket_entity", None)
+        if not callable(lookup) or not isinstance(full, list) or not isinstance(shown, list):
+            return shown, []
+        commands = self.capabilities().get("commands") or {}
+        if commands and "entity" not in commands:
+            return shown, []
+
+        def fingerprint(row):
+            if isinstance(row, dict) and type(row.get("insn_count")) is int:
+                return str(row.get("filter_kind") or ""), row["insn_count"]
+            return None
+
+        frequencies = Counter(key for row in full if (key := fingerprint(row)) is not None)
+        baseline = max(frequencies.values(), default=0)
+        if not baseline:
+            return shown, []
+        results, cached, resolved = [], {}, []
+        for row in shown:
+            key = fingerprint(row)
+            if key is None or not 0 < frequencies[key] < baseline:
+                results.append(row)
+                continue
+            node, address = row.get("node_id"), row.get("sock_addr")
+            if not isinstance(node, str) or not isinstance(address, str):
+                results.append(row)
+                continue
+            identity = (node, address)
+            if identity not in cached and len(cached) < 4:
+                cached[identity] = []
+                try:
+                    detail = lookup(path, address, node=node)
+                except (CLIError, ValueError):
+                    detail = None
+                entity = detail.get("entity") if isinstance(detail, dict) and detail.get("entity_kind") == "socket" else None
+                if isinstance(entity, dict) and (entity.get("node_id"), entity.get("sock_addr")) == identity:
+                    owners = entity.get("owners")
+                    if isinstance(owners, list):
+                        safe = [
+                            {key: owner[key] for key in ("process_key", "fd", "host_pid", "pod_uid", "comm", "pod_name")
+                             if key in owner}
+                            for owner in owners if isinstance(owner, dict)
+                            and (owner.get("node_id"), owner.get("sock_addr")) == identity
+                        ][:4]
+                        if safe:
+                            cached[identity] = safe
+                            resolved.append(detail)
+            owners = cached.get(identity)
+            results.append({**row, "owners": owners} if owners else row)
+        return results, resolved
+
     # find hits whose matched text is a name or a path, not a payload: shown as
     # "matched" (still string-redacted). Other previews stay masked.
     _FIND_PLAIN=frozenset({"process","file","drift_file","drift","socket","pod","code_unit","indicator",
-                           "peer_relation","host_access","carved_artifact","goroutine","node"})
+                           "peer_relation","host_access","goroutine","node"})
 
     @classmethod
     def _find_values(cls,rows):
@@ -503,8 +602,10 @@ class Service:
         if fields is not None and (not isinstance(fields,list) or len(fields)>12 or not all(isinstance(f,str) and 0<len(f)<=64 for f in fields)):
             raise ValueError("fields must list up to 12 field names")
         if type(limit) is not int or not 1<=limit<=50:raise ValueError("Invalid row limit")
+        option_arguments(view, selectors.get("option"))
         status=self.get_status(run_id)
         if status["status"]!="complete":return {"status":"not_ready","run_id":run_id,"job_status":status["status"]}
+        self._check_view(view)
         path=self._run(run_id)
         full=self.cli.show(path,view,limit=1,offset=0,all=True,**selectors)
         if isinstance(full,list):
@@ -520,6 +621,10 @@ class Service:
                     rows.extend((key,r) for r in order(key,value) if isinstance(r,dict))
         else:
             rows=[]
+        if view in {"buffers", "carved", "objects"}:
+            # Apply the same metadata projection before search, so a where
+            # predicate or selected field cannot disclose raw payload contents.
+            rows = [(name, view_metadata(view, row, selectors)) for name, row in rows]
         where=where or {}
         matched=[(name,r) for name,r in rows if all(self._matches(self._field(r,k),v) for k,v in where.items())]
         def project(name,row):

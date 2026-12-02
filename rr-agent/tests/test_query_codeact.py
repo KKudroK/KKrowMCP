@@ -77,7 +77,8 @@ class CodeActTests(unittest.TestCase):
         prompt = model.calls[0][0][0]["content"]
         for text in ("evidence.data", "find_rows('drift', where=", "e['id']", "r['matched']", "The first step must be code"):
             self.assertIn(text, prompt)
-        self.assertIn("there is no filters argument", prompt)
+        self.assertIn("there is no filters argument", prompt.lower())
+        self.assertIn("option=['filters']", prompt)
         service.call.assert_called_once_with("get_result", {"run_id": "run-one", "view": "pods", "limit": 3})
         sandbox.return_value.execute.assert_called_once()
         self.assertEqual(sandbox.call_args.kwargs["max_calls"], 30)

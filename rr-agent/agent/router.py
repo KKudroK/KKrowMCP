@@ -291,7 +291,7 @@ class OllamaClient:
 class RouteDecision:
     route: str
     mode: str = "fixed"
-    filters: dict[str, str] = field(default_factory=dict)
+    filters: dict[str, str | list[str]] = field(default_factory=dict)
     confidence: float = 1.0
     ask_back: str | None = None
     view: str = NO_VIEW
@@ -419,7 +419,7 @@ _SYSTEM = (
     "- scope: 이 덤프·분석 결과·서버·보고서에 관한 질문이면 project. 포렌식·쿠버네티스 일반 개념만 물으면 general. "
     "인사·잡담·다른 주제면 off. general/off이면 route=none, action=null.\n"
     "- '분석'이라는 단어만으로 새 분석을 시작하지 않는다. run 여러 건의 목록은 끝난 것이어도 server의 list_runs, "
-    "run 한 건이 끝났는지·어디까지 됐는지는 analyze의 get_status, 끝난 결과 안의 내용은 query다.\n"
+    "run 한 건의 진행 상태만 물으면 analyze의 get_status, 빠진 수집 범위·진단 오류 등 끝난 결과 안의 내용은 query다.\n"
     "- action은 칸 설명서에 적힌 도구 이름만 쓴다. query는 항상 null.\n"
     "- refs: 질문이 [직전 화면]의 항목을 가리킬 때만 그 #번호. 아니면 [].\n"
     "- mentions: 질문에 새로 나온 덤프(case)·run·pod·IOC 이름을 사용자가 쓴 그대로 넣는다. 목록에 없어도 고치거나 "

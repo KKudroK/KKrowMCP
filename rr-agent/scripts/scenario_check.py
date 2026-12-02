@@ -8,7 +8,7 @@ long each stage took (agent.timings: router, tool choice, rrudrok, CodeAct).
 
     python scripts/scenario_check.py --config config.bench.toml --run RUN_ID --out scenario.json
     python scripts/scenario_check.py ... --set rs04     # follow-ups found on the RS04 dump (12-01)
-
+    python scripts/scenario_check.py --offline-plan --set all --out scenario-plan.json
 
 Read-only: no new analysis, no external IOC lookup, no cleanup is approved.
 """
@@ -160,12 +160,36 @@ def rs01(t: dict) -> list[dict]:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--run", required=True)
-    parser.add_argument("--out", type=Path, default=Path("scenario.json"))
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--run")
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--only", type=int, nargs="*", help="scenario numbers (1-based) to run")
-    parser.add_argument("--set", choices=("base", "rs04", "rs01"), default="base")
+    parser.add_argument("--set", choices=("base", "rs04", "rs01", "rs07", "rs09", "all"))
+    parser.add_argument("--offline-plan", action="store_true", help="check fixed model plans through to show argv")
     args = parser.parse_args(argv)
+
+    if args.offline_plan:
+        if args.set in {"base", "rs04"}:
+            parser.error("--offline-plan supports --set all, rs01, rs07 or rs09")
+        if args.config or args.run:
+            parser.error("--offline-plan does not take --config or --run")
+        from scripts.scenario_plan import evaluate
+        result = evaluate(args.set or "all", args.only)
+        for row in result["rows"]:
+            if not row["passed"]:
+                print(f"[{row['set']} {row['n']}] {row['question']}")
+                for check in row["checks"]:
+                    if not check["passed"]:
+                        print(f"  기대 {check['expected']} · 실행 {check['commands']} · 상태 {check['status']}")
+        print(f"오프라인 계획 검사 {result['passed']}/{result['total']} · 고정 모델 계획 및 CLI 인자")
+        if args.out:
+            args.out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return 0 if result["passed"] == result["total"] and result["total"] else 1
+    if not args.config or not args.run:
+        parser.error("live scenarios require --config and --run")
+    if args.set in {"rs07", "rs09", "all"}:
+        parser.error("--set rs07, rs09 and all require --offline-plan")
+    args.out = args.out or Path("scenario.json")
 
     service = Service.from_config(args.config)
     t = truth(service, args.run)

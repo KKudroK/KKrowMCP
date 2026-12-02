@@ -5,9 +5,9 @@ JSON profile (RRUDROK_JSON_PROFILE=rr-agent): lists come back as a bare array,
 single items as a bare object, pod rows carry node_name and
 target_dump_count, and errors also go to stderr as "error [code]: message".
 
-rr-agent keeps three selectors of its own (kind, query, section). COMMANDS
-says which rrudrok flag each one becomes for each command. A command that
-does not accept a selector never gets it. Global filters (--pod, --node,
+COMMANDS defines the CLI arguments for kind and query. Section is interpreted
+by rr-agent, and OPTIONS defines the allowed extra arguments by view.
+Global filters (--pod, --node,
 --pid) are passed only to commands that list them in
 `rrudrok show capabilities --json` (GLOBAL_FILTERS is that list for
 27204e2; the service replaces it with the live one, see Service.capabilities).
@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -28,9 +29,9 @@ POSITIONAL = "<positional>"
 COMMANDS = {
     "summary": {}, "nodes": {}, "inputs": {"kind": "--kind"}, "coverage": {"query": "--subsystem"},
     "diagnostics": {"kind": "--severity", "query": "--code"},
-    "pods": {"kind": "--state"}, "pod": {"section": None},
+    "pods": {"kind": "--state", "query": "--namespace"}, "pod": {"section": None},
     "processes": {"kind": "--lifecycle", "query": "--comm"},
-    "threads": {"query": "--syscall"}, "anomalies": {"kind": "--kind"},
+    "threads": {"query": "--syscall"}, "anomalies": {"kind": "--kind"}, "vmas": {"query": "--path"},
     "namespaces": {"kind": "--kind"}, "open-files": {"kind": "--kind", "query": "--path"},
     "files": {"query": "--path"}, "pipes": {},
     "sockets": {"kind": "--protocol", "query": "--ip"}, "conntrack": {"kind": "--protocol", "query": "--ip"},
@@ -39,28 +40,54 @@ COMMANDS = {
     "carved": {"kind": "--kind", "query": "--search"},
     "code": {"kind": "--dialect", "query": "--name"}, "flow": {"query": POSITIONAL},
     "goroutines": {"query": "--func"}, "objects": {"kind": "--kind", "query": "--search"},
+    "bindings": {"query": "--object"},
     "secrets": {"kind": "--kind"}, "sessions": {"kind": "--protocol", "query": "--search"},
     "between": {"kind": "--kind", "query": "--peer"}, "drift": {"kind": "--kind", "query": "--path"},
     "diff": {"kind": "--category", "query": "--stem"}, "indicators": {"kind": "--kind", "query": "--value"},
     "activities": {"kind": "--verb", "query": "--object"}, "timeline": {"kind": "--state"},
     "find": {"query": POSITIONAL},
 }
+OPTION_LIMIT = 2
+OPTIONS = {
+    "sockets": {"filters": ("--filters",), "timewait": ("--timewait-only",)},
+    "secrets": {"cross_pod": ("--cross-pod",), "cross_node": ("--cross-node",), "sightings": ("--sightings",)},
+    "between": {"cross_node": ("--cross-node-only",)},
+    "processes": {"unlinked": ("--unlinked-only",), "cred": ("--cred-differs",)},
+    "drift": {"unlinked": ("--unlinked-only",)},
+    "files": {"unlinked": ("--unlinked-only",), "cached": ("--cached-only",)},
+    "namespaces": {"host": ("--host-only",)},
+    "bindings": {"socket": ("--resource-kind", "socket")},
+}
+PORT_VIEWS = frozenset({"sockets", "conntrack"})
 VIEWS = frozenset(COMMANDS)
 # `show capabilities --json` global_filters for rrudrok 27204e2 (fallback only).
 GLOBAL_FILTERS = {
     "summary": (), "nodes": ("node",), "inputs": ("node",), "coverage": ("node",), "diagnostics": ("node",),
     "pods": ("node", "pod"), "pod": ("node",), "processes": ("node", "pod", "pid"),
-    "threads": ("node", "pod", "pid"), "anomalies": ("node", "pod", "pid"), "namespaces": ("node",),
+    "threads": ("node", "pod", "pid"), "anomalies": ("node", "pod", "pid"), "vmas": ("node", "pod", "pid"),
+    "namespaces": ("node",),
     "open-files": ("node", "pod", "pid"), "files": ("node",), "pipes": ("node",),
     "sockets": ("node", "pod", "pid"), "conntrack": ("node",), "neighbors": ("node",),
     "buffers": ("node", "pod", "pid"), "host-accesses": ("node", "pod", "pid"), "log": ("node",),
     "carved": ("node", "pod"), "code": ("node", "pod", "pid"), "flow": ("node", "pod", "pid"),
-    "goroutines": ("node", "pod", "pid"), "objects": ("node", "pod", "pid"), "secrets": ("node", "pod"),
+    "goroutines": ("node", "pod", "pid"), "objects": ("node", "pod", "pid"), "bindings": ("node", "pod", "pid"),
+    "secrets": ("node", "pod"),
     "sessions": ("node", "pod", "pid"), "between": ("node", "pod"), "drift": ("node", "pod", "pid"),
     "diff": ("node", "pod"), "indicators": ("node", "pod", "pid"), "activities": ("node", "pod"),
     "timeline": ("node", "pod"), "find": ("node", "pod"),
 }
 CODE_VIEWS = ("summary", "pseudocode", "disasm", "rust-like", "cfg", "calls", "literals", "all")
+
+
+def option_arguments(view, option):
+    if option is None:
+        return ()
+    allowed = OPTIONS.get(view, {})
+    if (not isinstance(option, list) or len(option) > OPTION_LIMIT
+            or any(not isinstance(key, str) or key not in allowed for key in option)
+            or len(set(option)) != len(option)):
+        raise ValueError(f"Invalid options for show {view}")
+    return tuple(allowed[key] for key in option)
 
 
 def selector(value, name="selector") -> str:
@@ -92,13 +119,14 @@ class RrudrokCLI:
     def __init__(self, executable="rrudrok", *, timeout_s=60, max_bytes=16777216):
         self.executable, self.timeout_s, self.max_bytes = executable, timeout_s, max_bytes
         self.global_filters = dict(GLOBAL_FILTERS)
+        self.command_filters = {}
 
-    def run_json(self,args):
+    def run_json(self,args,*,timeout_s=None):
         # Temporary streams avoid unbounded in-memory capture; raw bytes never reach the model.
         env = dict(os.environ, RRUDROK_JSON_PROFILE=PROFILE)
         with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
             try:
-                p=subprocess.run([self.executable,"--json","--color","never",*map(str,args)],shell=False,stdout=stdout,stderr=stderr,timeout=self.timeout_s,env=env)
+                p=subprocess.run([self.executable,"--json","--color","never",*map(str,args)],shell=False,stdout=stdout,stderr=stderr,timeout=self.timeout_s if timeout_s is None else timeout_s,env=env)
             except subprocess.TimeoutExpired as exc:
                 raise CLIError("rrudrok query timed out") from exc
             except OSError as exc:
@@ -133,6 +161,13 @@ class RrudrokCLI:
         for name,item in (caps.get("commands") or {}).items():
             if name in COMMANDS:
                 self.global_filters[name]=tuple(item.get("global") or ())
+                if "filters" in item:
+                    self.command_filters[name]=frozenset(item["filters"])
+
+    def _filter(self, view, flag):
+        if view in self.command_filters and flag not in self.command_filters[view]:
+            raise ValueError(f"show {view} does not take {flag}")
+        return flag
 
     def _globals(self,args,view,pod,node,pid):
         allowed=self.global_filters.get(view,())
@@ -145,7 +180,7 @@ class RrudrokCLI:
             if "pid" not in allowed: raise ValueError(f"show {view} does not take --pid")
             args += ["--pid",str(pid)]
 
-    def show(self, result_dir:Path, view:str, *, pod=None,kind=None,query=None,section=None,limit=50,offset=0,pid=None,node=None,detail=False,all=False):
+    def show(self, result_dir:Path, view:str, *, pod=None,kind=None,query=None,section=None,option=None,limit=50,offset=0,pid=None,node=None,detail=False,all=False):
         if view not in COMMANDS:
             raise ValueError("Unsupported rrudrok view")
         if type(limit) is not int or not 1<=limit<=1000 or type(offset) is not int or offset<0:
@@ -161,16 +196,33 @@ class RrudrokCLI:
             args.append(selector(pod,"pod"))
         if query is not None:
             if "query" not in flags: raise ValueError("This view does not accept a query")
-            if flags["query"]==POSITIONAL: args.append(selector(query,"query"))
-            else: args += [flags["query"],selector(query,"query")]
+            value = selector(query, "query")
+            flag = flags["query"]
+            if view in PORT_VIEWS and value.isdecimal():
+                if not value.isascii() or not 1 <= int(value) <= 65535:
+                    raise ValueError("Invalid port")
+                flag, value = "--port", str(int(value))
+            if flag == POSITIONAL:
+                args.append(value)
+            else:
+                args += [self._filter(view, flag), value]
         elif flags.get("query")==POSITIONAL and view=="find":
             raise ValueError("This view requires query")
         if kind is not None:
             if "kind" not in flags: raise ValueError("This view does not support kind")
-            args += [flags["kind"],selector(kind,"kind")]
+            args += [self._filter(view, flags["kind"]),selector(kind,"kind")]
         if section is not None and view!="pod":
             raise ValueError("Only the pod view has sections")
+        for flag, *values in option_arguments(view, option):
+            args.extend((self._filter(view, flag), *values))
         return self.run_json(args)
+
+    def socket_entity(self, result_dir: Path, address: str, *, node: str):
+        """Resolve an exact socket from a filter row, scoped to its node."""
+        if not isinstance(address, str) or not re.fullmatch(r"0x[0-9a-fA-F]{1,16}", address):
+            raise ValueError("Invalid socket address")
+        return self.run_json(["show", "--out", str(result_dir), "--node", selector(node, "node"),
+                              "entity", "socket", address], timeout_s=min(self.timeout_s, 2))
 
     def code_unit(self, result_dir:Path, unit:str, *, view="pseudocode", pod=None, pid=None, node=None):
         """One reconstructed function: `show code <unit_id|name|0xaddr> --view V`."""
