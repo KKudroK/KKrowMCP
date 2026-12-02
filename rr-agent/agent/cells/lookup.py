@@ -13,7 +13,7 @@ _PATH_QUESTION = re.compile(rf"(?P<path>{_PATH})\s+(?:경로\s+)?변조\s*흔적
 _PROCESS = re.compile(rf"(?P<comm>{_NAME})\s+프로세스\s*(?:있어|있니|있나요|목록|보여\s*(?:줘|주세요)|알려\s*(?:줘|주세요))", re.I)
 _ENDPOINT = re.compile(
     rf"(?P<ip>{_ADDRESS})(?:으로|로|에)\s+"
-    r"(?P<request>연결된\s+소켓(?:\s+있어|\s+있나요)?|접속한\s+프로세스(?:\s+전부|\s+누구야)?|"
+    r"(?P<request>연결된\s+소켓(?:\s+있(?:어|니|나요))?|접속한\s+프로세스(?:\s+(?:전부|누구야|있(?:어|니|나요)))?|"
     r"연결\s*흔적(?:\s+아직)?\s+남아\s*있어|(?:간|보낸)\s+http\s+요청(?:\s+내용)?|(?:유출|전송)한\s+기록)"
     rf"{_SHOW}", re.I,
 )

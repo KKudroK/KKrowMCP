@@ -48,6 +48,18 @@ class MemoryLookupTests(unittest.TestCase):
         self.assertEqual(self.service.call.call_args_list[0].args[1]["where"]["remote_ip"], "192.0.2.21")
         self.model.chat.assert_not_called()
 
+    def test_process_existence_keeps_ownerless_connections_separate(self):
+        def response(name, args):
+            rows = ([{"dst_ip": "192.0.2.21", "state": "TIME_WAIT"}] if args["view"] == "sockets" else
+                    [{"orig_dst_ip": "192.0.2.21", "protocol": "tcp"}])
+            return observed(args, rows)
+
+        self.service.call.side_effect = response
+        result = self.agent.handle("192.0.2.21에 접속한 프로세스 있어?")
+        self.assertIn("프로세스 소유자를 지정할 수 없습니다", result["message"])
+        self.assertEqual([call.args[1]["view"] for call in self.service.call.call_args_list], ["sockets", "conntrack"])
+        self.model.chat.assert_not_called()
+
     def test_partial_syntax_http_and_file_queries_carry_the_same_target(self):
         self.service.call.side_effect = lambda name, args: observed(args, [], status="limited", partial=True)
         response = self.agent.handle("/v2/upload로 보낸 HTTP 요청 내용 보여 줘")
