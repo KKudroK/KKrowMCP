@@ -56,6 +56,13 @@ class MCPServerTests(unittest.TestCase):
         self.assertEqual(arguments["limit"], 12)
         self.assertLessEqual(set(arguments), TOOL_ARGUMENTS[name])
 
+    def test_get_result_and_find_rows_preserve_typed_options(self):
+        for name in ("get_result", "find_rows"):
+            self.server.tools[name]("run-1", "sockets", option=["filters"], pid=4042, node="edge")
+            self.assertEqual(self.service.calls[-1][1]["option"], ["filters"])
+            self.assertEqual(self.service.calls[-1][1]["pid"], 4042)
+            self.assertEqual(self.service.calls[-1][1]["node"], "edge")
+
     def test_approval_requires_unpublished_capability(self):
         approve = self.server.tools["_app_approve"]
         for capability in ("", "wrong", "d" * 48):

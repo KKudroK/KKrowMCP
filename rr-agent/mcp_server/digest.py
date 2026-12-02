@@ -34,9 +34,19 @@ GROUPS = {
     "anomalies": ("anomaly_kind",),
     "goroutines": ("status_label",),
     "diagnostics": ("severity", "stage"),
+    "conntrack": ("protocol",),
+    "buffers": ("buffer_kind", "direction"),
+    "carved": ("artifact_kind",),
+    "files": ("fs_type", "status"),
+    "open-files": ("kind",),
+    "objects": ("object_kind", "category"),
+    "namespaces": ("ns_kind",),
+    "bindings": ("runtime_family", "resource_kind", "binding_kind"),
+    "vmas": ("perms",),
 }
 # Views whose rows belong to a pod: count rows per pod as well.
-BY_POD = ("processes", "drift", "secrets", "sessions", "between", "host-accesses", "code")
+BY_POD = ("processes", "drift", "secrets", "sessions", "between", "host-accesses", "code", "buffers",
+          "open-files", "objects", "vmas")
 # Lists inside one pod (rrudrok `show pod`), by rr-agent section. rrudrok
 # 27204e2 returns the whole dossier; rr-agent keeps the section's lists.
 POD_LISTS = {
@@ -195,6 +205,36 @@ def _indicator_key(row):
     return {"sha256": 0, "url": 1, "domain": 2}.get(kind, 3)
 
 
+def _filter_signature(row):
+    if isinstance(row, dict) and type(row.get("insn_count")) is int and row["insn_count"] >= 0:
+        return (_text(row.get("filter_kind"), 30) or "unknown", row["insn_count"])
+    return None
+
+
+def _filter_digest(rows):
+    """Summarize captured instruction counts even when detail rows are paginated."""
+    counts = Counter()
+    nodes = {}
+    for row in rows:
+        signature = _filter_signature(row)
+        if signature is None:
+            continue
+        _, instructions = signature
+        counts[instructions] += 1
+        node = _text(row.get("node_name") or row.get("node_id"), 60)
+        if node:
+            nodes.setdefault(instructions, set()).add(node)
+    order = sorted(counts, key=lambda n: (counts[n], -n))
+    return {
+        "filter_total": len(rows),
+        "filter_lengths": [
+            {"instructions": n, "count": counts[n], "nodes": sorted(nodes.get(n, ()))[:TOP]}
+            for n in order[:TOP]
+        ],
+        "other_filter_lengths": max(0, len(order) - TOP),
+    }
+
+
 def order(view: str, rows: list) -> list:
     """Important rows first, so the first page shows them. Stable otherwise.
     RS01 (12-02, v13): 442 of 546 drift rows were host_persistence_config;
@@ -211,6 +251,13 @@ def order(view: str, rows: list) -> list:
         return sorted(rows, key=lambda r: _SEVERITY_RANK.get(str(r.get("severity")).lower(), 5) if isinstance(r, dict) else 9)
     if view == "indicators":
         return sorted(rows, key=_indicator_key)
+    if view == "sockets":
+        signatures = Counter(signature for row in rows if (signature := _filter_signature(row)) is not None)
+        if signatures:
+            def rarity(row):
+                signature = _filter_signature(row)
+                return (signatures[signature], -signature[1]) if signature else (len(rows) + 1, 0)
+            return sorted(rows, key=rarity)
     return rows
 
 
@@ -227,6 +274,14 @@ def summarize(view: str, data, selector: dict | None = None) -> dict:
         if view == "code" and isinstance(data, dict) and "pseudocode" in data:
             return _code_unit(data)
         if isinstance(data, list):
+            if view == "sockets" and "filters" in ((selector or {}).get("option") or ()):
+                nested = [f for row in data if isinstance(row, dict) and isinstance(row.get("filters"), list)
+                          for f in row["filters"] if isinstance(f, dict)]
+                combined = bool((selector or {}).get("kind") or (selector or {}).get("query")
+                                or "timewait" in ((selector or {}).get("option") or ()))
+                if combined:
+                    return {**_list(view, data), **_filter_digest(nested)}
+                return {"total": len(data), "socket_filter_list": True, **_filter_digest(data)}
             return _list(view, data)
         if isinstance(data, dict):
             return {"lists": _lists(data)}
@@ -265,6 +320,8 @@ def _list(view, rows):
         out["unlinked"] = sum(1 for r in dicts if r.get("unlinked") is True)
     if view == "secrets":
         out["cross_pod"] = sum(1 for r in dicts if r.get("cross_pod_spread") is True)
+        if any("cross_node_spread" in r for r in dicts):
+            out["cross_node"] = sum(1 for r in dicts if r.get("cross_node_spread") is True)
         out["holder_mismatch"] = sum(1 for r in dicts if r.get("holder_mismatch") is True)
     if view == "processes":
         flagged = [r for r in dicts if process_flags(r)]

@@ -74,7 +74,9 @@ rr> 보고서 pdf로 만들어 줘
 
 `/case`, `/use`, `/pod`는 대화의 선택을 바꾼다. 새 세션에서는 다시 선택한다. `/clear`로 초기화하고 `/quit`으로 종료한다.
 
-질문의 뜻은 gpt-oss가 판단하고 실행은 코드가 한다. 큰 칸 분류(라우터)와, 결과 분석일 때의 도구 고르기로 나뉜다. 어떤 도구를 쓸지 판단하는 근거는 예시가 아니라 분석기 설명서(`agent/manual.py`)다. 칸 설명서, 화면 설명서(rrudrok `show` 화면 18개: 요약·노드·파드·파드 상세·레플리카 비교·프로세스·코드·소켓·통신 관계·세션·비밀정보·변조 흔적·호스트 접근·지표·행위·타임라인·커널 로그·전체 검색, kind·query·section 조건 포함), 라우터 규칙, 도구 고르기 규칙이 프롬프트의 고정 앞부분 하나에 함께 들어가고, 매번 바뀌는 맥락 메모는 그 뒤에 붙는다. CodeAct도 같은 화면 설명서를 읽는다. 새 도구나 화면을 가르치려면 설명서를 고친다.
+질문의 뜻은 gpt-oss가 판단하고 실행은 코드가 한다. 큰 칸 분류(라우터)와, 결과 분석일 때의 도구 고르기로 나뉜다. 모델이 고를 수 있는 rrudrok `show` 화면 29개와 각 화면의 `kind`·`query`·`section`·`option`은 `agent/manual.py`에 정의한다. 칸과 화면 설명서, 라우터와 도구 고르기 규칙은 프롬프트의 고정 앞부분으로 공유하고, 매번 바뀌는 맥락 메모는 뒤에 붙인다. CodeAct도 같은 화면 설명서를 읽는다.
+
+화면마다 허용된 `option`을 최대 두 개 전달한다. 예를 들어 소켓 필터는 `sockets --filters`, 같은 토큰이 여러 파드에 보였는지는 `secrets --cross-pod --sightings`로 조회한다. 데이터 버퍼·카빙 조각·런타임 객체 화면은 유형과 출처 등 구조화된 메타데이터만 반환한다.
 
 1. 맥락 메모(`agent/memo.py`, 코드): 현재 선택, 직전 질문과 처리, 되물은 말, 직전 화면 항목 최대 10개(`#1`~`#10`, 화면 번호와 같음), 등록 덤프·최근 run, 이전 질문 4개를 1.5KB 이하로 적는다. 도구 결과 원문과 모델이 쓴 문장은 넣지 않는다.
 2. 라우터(`agent/router.py`, gpt-oss 1회): 해석 한 줄(`understood`)을 먼저 쓰고 `scope`(project/general/off), 칸(server·analyze·query·ioc·report), 칸 안의 도구(`action`, query는 없음), 가리킨 항목(`refs`, 메모에 있는 번호만), 사용자가 쓴 이름(`mentions`)을 고른다.
@@ -145,6 +147,12 @@ export MALWAREBAZAAR_API_KEY='...'
 python -m unittest discover -s tests -v
 python scripts/evaluate_router.py --config config.toml --offline
 python scripts/evaluate_router.py --config config.toml --output evaluations/router-ollama.json
+```
+
+RS01·RS07·RS09의 83개 질문에서 정해진 모델 선택을 읽고 화면 보정과 CLI 인자를 오프라인으로 검사할 수 있다. 모델 호출과 실제 덤프 판독은 이 검사 범위 밖이다.
+
+```bash
+python scripts/scenario_check.py --offline-plan --set all --out scenario-plan.json
 ```
 
 실제 run에서 질문 전체를 돌려 화면의 숫자를 rrudrok 원본과 맞춰 보려면(서버에서, 읽기만 함):

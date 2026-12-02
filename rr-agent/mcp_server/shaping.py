@@ -27,7 +27,7 @@ def redact(value, roots=(), *, secret_context=False):
         out = {}
         for k, v in value.items():
             # Preserve secret identity, hash and provenance, never its actual contents.
-            safe_metadata = k in {"kind", "category", "type", "name", "label", "id", "secret_id", "secret_kind", "origin_source", "token_id", "sha256", "key_sha256", "key_label", "decrypted_status", "decrypted_basis", "evidence", "source", "confidence", "status", "process_key", "object_key", "thread_key", "capture_id", "container_key"}
+            safe_metadata = k in {"kind", "category", "type", "name", "label", "id", "secret_id", "secret_kind", "origin_source", "token_id", "sha256", "key_sha256", "key_label", "decrypted_status", "decrypted_basis", "evidence", "source", "confidence", "status", "process_key", "object_key", "thread_key", "capture_id", "container_key", "buffer_id", "buffer_kind"}
             safe_metadata = safe_metadata or (k == "payload_hash_verified" and type(v) is bool)
             safe_metadata = safe_metadata or (type(v) in {int,float,bool} and (k.endswith(("_count","_bytes","_length")) or k in {"secrets","session_buffers","tls_buffers","key_objects"}))
             if (SENSITIVE.search(k) and not safe_metadata) or "preview" in k.lower() or k in {"raw_value","raw","raw_data"} or (secret and k in {"value", "text", "bytes", "hex", "data", "preview"}):
@@ -74,11 +74,64 @@ HEAVY = ("basis", "decrypted_basis", "sightings", "api_usage", "stack_argv", "ac
 _MIN_ROWS = 10
 
 
-def _light(value):
-    if isinstance(value, dict):
-        return {k: _light(v) for k, v in value.items() if k not in HEAVY}
+_STRUCTURED_METADATA = {
+    "buffers": frozenset(("buffer_id", "node_id", "buffer_kind", "direction", "temporal_state",
+                          "host_pid", "comm", "pod_uid", "pod_name", "byte_length")),
+    "carved": frozenset(("carve_id", "node_id", "artifact_kind", "byte_length", "pod_uid", "process_key")),
+    "objects": frozenset(("object_id", "node_id", "type_name", "object_kind", "category",
+                          "pod_uid", "pod_name", "host_pid")),
+}
+_SIGHTING_FIELDS = frozenset(("node_id", "pod_namespace", "pod_name", "pod_uid", "location_kind", "host_pid"))
+_FILTER_FIELDS = frozenset(("node_id", "sock_addr", "filter_index", "prog_addr", "filter_kind", "insn_count",
+                             "summary", "content_sha256", "owners"))
+_OWNER_FIELDS = frozenset(("process_key", "fd", "host_pid", "pod_uid", "pod_name", "comm"))
+
+
+def _fields(row, keys):
+    return {key: value for key, value in row.items() if key in keys}
+
+
+def _filter_metadata(row):
+    info = _fields(row, _FILTER_FIELDS)
+    if isinstance(info.get("summary"), str):
+        info["summary"] = info["summary"][:200]
+    if isinstance(info.get("owners"), list):
+        info["owners"] = [_fields(owner, _OWNER_FIELDS) for owner in info["owners"][:3] if isinstance(owner, dict)]
+    return info
+
+
+def view_metadata(view, value, selector=None):
+    """Project new structured views before evidence, console, or sandbox output."""
     if isinstance(value, list):
-        return [_light(v) for v in value]
+        return [view_metadata(view, item, selector) for item in value]
+    if view in _STRUCTURED_METADATA:
+        if not isinstance(value, dict):
+            return {}
+        # Buffer text and derived JSON can store credentials in arbitrary
+        # fields. Limit output to observed provenance, even in projected rows.
+        fields = _fields(value, _STRUCTURED_METADATA[view])
+        return {k: v[:200] if isinstance(v, str) else v
+                for k, v in fields.items() if isinstance(v, (str, int, float, bool))}
+    if not isinstance(value, dict):
+        return value
+    options = (selector or {}).get("option") or ()
+    if view == "sockets" and "filters" in options:
+        if "filter_index" in value or "insn_count" in value:
+            return _filter_metadata(value)
+        if isinstance(value.get("filters"), list):
+            filters = [_filter_metadata(item) for item in value["filters"][:4] if isinstance(item, dict)]
+            return {**value, "filters": filters, "filter_count": len(value["filters"])}
+    if view == "secrets" and "sightings" in options and isinstance(value.get("sightings"), list):
+        sightings = [_fields(item, _SIGHTING_FIELDS) for item in value["sightings"][:4] if isinstance(item, dict)]
+        return {**value, "sightings": sightings}
+    return value
+
+
+def _light(value, keep=()):
+    if isinstance(value, dict):
+        return {k: _light(v, keep) for k, v in value.items() if k not in HEAVY or k in keep}
+    if isinstance(value, list):
+        return [_light(v, keep) for v in value]
     return value
 
 
@@ -117,25 +170,25 @@ def _shrink(value: dict, budget: int, depth=0, protect=()):
     return value if len(canonical(value)) <= budget else None
 
 
-def bounded(value, budget: int, protect=()):
+def bounded(value, budget: int, protect=(), keep=()):
     if len(canonical(value)) <= budget:
         return value, False
     if isinstance(value, list):
         kept = _prefix(value, budget)
         if len(kept) < min(len(value), _MIN_ROWS):
             # Keep more rows rather than every provenance field of a few rows.
-            light = _prefix(_light(value), budget)
+            light = _prefix(_light(value, keep), budget)
             if len(light) > len(kept):
                 kept = light
         if kept:
             return kept, True
         if value and isinstance(value[0], dict):
-            first = _shrink(_light(value[0]), budget - 2)
+            first = _shrink(_light(value[0], keep), budget - 2, protect=keep)
             if first is not None:
                 return [first], True
     if isinstance(value, dict):
-        shrunk = _shrink(_light(value), budget, protect=protect) if protect else None
-        shrunk = shrunk or _shrink(value, budget) or _shrink(_light(value), budget)
+        shrunk = _shrink(_light(value, keep), budget, protect=(*protect, *keep)) if protect or keep else None
+        shrunk = shrunk or _shrink(value, budget) or _shrink(_light(value, keep), budget)
         if shrunk is not None:
             return shrunk, True
     # A structured prefix is explicitly partial, never parsed back as full evidence.
@@ -174,10 +227,14 @@ def shape(run_id: str, view: str, data, budget: int, roots=(), selector=None, su
     data is the shown page; raw (when given) is the complete rrudrok result the
     page and the digest (summary) were taken from. The hash covers raw."""
     raw_hash = digest(raw if raw is not None else data)
-    safe = redact(data, roots, secret_context=view == "secrets")
+    safe = redact(view_metadata(view, data, selector), roots, secret_context=view == "secrets")
     table = _redact_counts(_bounded_digest(summary), roots) if summary else None
     space = max(budget // 2, budget - len(canonical(table))) if table else budget
-    safe, truncated = bounded(safe, space, protect=protect)
+    options = (selector or {}).get("option") or ()
+    keep = ("filters",) if view == "sockets" and "filters" in options else ()
+    if view == "secrets" and "sightings" in options:
+        keep = ("sightings",)
+    safe, truncated = bounded(safe, space, protect=protect, keep=keep)
     scope = {"run_id":run_id,"view":view,"selector":selector or {},"sha256":raw_hash}
     envelope = {"id":"E-"+digest(scope)[:16],"run_id":run_id,"view":view,"selector":selector or {},"data":safe,"sha256":raw_hash,"truncated":truncated,"interpretation":"rrudrok observation; presence does not establish execution or causality"}
     if table is not None:

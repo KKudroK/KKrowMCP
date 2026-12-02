@@ -222,6 +222,22 @@ class LiveTests(unittest.TestCase):
             value = cli.show(out, view, all=True)
             self.assertIsInstance(value, dict if view == "summary" else list, view)
 
+    def test_option_combinations_on_the_seed(self):
+        cli = RrudrokCLI(os.environ["RRUDROK_BIN"])
+        cli.use_capabilities(cli.capabilities())
+        out = Path(os.environ["RRUDROK_SEED_OUT"])
+        for view, kwargs in (
+            ("sockets", {"option": ["filters"]}),
+            ("sockets", {"query": "3306"}),
+            ("secrets", {"option": ["cross_pod", "sightings"]}),
+            ("between", {"option": ["cross_node"]}),
+            ("files", {"option": ["unlinked", "cached"]}),
+            ("bindings", {"option": ["socket"]}),
+            ("namespaces", {"option": ["host"], "kind": "net"}),
+        ):
+            with self.subTest(view=view, selectors=kwargs):
+                self.assertIsInstance(cli.show(out, view, all=True, **kwargs), list)
+
 
 if __name__ == "__main__":
     unittest.main()

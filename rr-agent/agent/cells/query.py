@@ -25,17 +25,19 @@ Korean prompt, and a choice called 분석 drew every answer to it (11-28 EC2).
 """
 from __future__ import annotations
 
+from ipaddress import IPv4Address, AddressValueError
 import json
 import re
 
-from ..manual import (KIND_WORDS, KINDS, MAX_SCREENS, NEEDS, POD_SECTIONS, QUERY_VIEWS, RELATED_QUERIES, REMOVED_SCREENS,
-                      VIEW_WORDS,
-                      VIEWS)
+from mcp_server.rrudrok_cli import OPTIONS, OPTION_LIMIT
+
+from ..manual import (KIND_WORDS, KINDS, MAX_SCREENS, NEEDS, OPTION_WORDS, POD_SECTIONS, QUERY_VIEWS,
+                      RELATED_QUERIES, REMOVED_SCREENS, SELECTORS, VIEW_WORDS, VIEWS)
 from ..router import NO_VIEW, ModelError, RouteDecision
 
 SHOW, INVESTIGATE = NEEDS
-SELECTORS = ("kind", "query", "section")
 _ALL_KINDS = sorted({kind for kinds in KINDS.values() for kind in kinds})
+_ALL_OPTIONS = sorted({option for options in OPTIONS.values() for option in options})
 
 
 def schema() -> dict:
@@ -43,7 +45,9 @@ def schema() -> dict:
               "properties": {"view": {"type": "string", "enum": list(VIEWS)},
                              "kind": {"type": "string", "enum": _ALL_KINDS},
                              "query": {"type": "string", "minLength": 1, "maxLength": 80},
-                             "section": {"type": "string", "enum": list(POD_SECTIONS)}}}
+                             "section": {"type": "string", "enum": list(POD_SECTIONS)},
+                             "option": {"type": "array", "maxItems": OPTION_LIMIT,
+                                        "items": {"type": "string", "enum": _ALL_OPTIONS}}}}
     # Commands first, then the need: investigate is for two or more commands.
     return {"type": "object", "additionalProperties": False, "required": ["screens", "need"],
             "properties": {"screens": {"type": "array", "minItems": 1, "maxItems": MAX_SCREENS, "items": screen},
@@ -66,6 +70,12 @@ def _screen(item) -> dict:
         screen["query"] = query
     if isinstance(section, str) and view == "pod" and section in POD_SECTIONS:
         screen["section"] = section
+    option = item.get("option")
+    if isinstance(option, list) and len(option) <= OPTION_LIMIT:
+        allowed = OPTIONS.get(view, {})
+        chosen = list(dict.fromkeys(o for o in option if isinstance(o, str) and o in allowed))
+        if chosen:
+            screen["option"] = chosen
     return screen
 
 
@@ -104,6 +114,9 @@ def _names(text: str, kind: str) -> bool:
     whole word ("http" is not in "httpd"; names of one or two letters only by word)."""
     if any(_word_in(word, text) for word in KIND_WORDS.get(kind, ())):
         return True
+    lifecycle = _LIFECYCLE.get(kind)
+    if lifecycle and lifecycle.search(text):
+        return True
     return len(kind) > 2 and re.search(rf"(?<![a-z0-9_]){re.escape(kind.lower())}(?![a-z0-9_])", text) is not None
 
 
@@ -111,6 +124,102 @@ def _query_named(query: str, text: str) -> bool:
     """The search word came from the question (or a word of it did)."""
     query = query.lower()
     return query in text or any(len(word) >= 3 and word in text for word in query.replace("/", " ").split())
+
+
+_PORT_PATTERNS = (
+    re.compile(r"(?<![a-z0-9_.:/])([0-9]{1,5})\s*(?:번\s*)?(?:포트|ports?\b)"),
+    re.compile(r"(?<![a-z0-9_])(?:포트|ports?\b)\s*[:=]?\s*([0-9]{1,5})(?![a-z0-9_.:/])"),
+)
+_PORT_VIEWS = ("sockets", "conntrack")
+_LIFECYCLE = {
+    "live": re.compile(r"(?:실행\s*중인|살아\s*있는)\s+[a-z0-9_.-]{1,64}\s+프로세스"),
+    "exited_slab": re.compile(r"(?:종료된|끝난)\s+[a-z0-9_.-]{1,64}\s+프로세스"),
+}
+_IP_LITERAL = re.compile(r"(?<![a-z0-9_.:])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![a-z0-9_.])")
+_NAMESPACE = re.compile(r"(?<![\w./-])([a-z0-9][a-z0-9.-]{0,62})\s+(?:네임스페이스(?:의)?\s+)?파드\s*목록")
+_FIND_LITERAL = re.compile(r"(?<![\w./-])([A-Za-z0-9/][A-Za-z0-9_./:%-]{0,79})\s+전체\s*검색")
+
+
+def _ports(text: str) -> set[str]:
+    """Require a port label, so a PID, count, or IP component stays out."""
+    return {str(int(port)) for pattern in _PORT_PATTERNS for port in pattern.findall(text)
+            if 1 <= int(port) <= 65535}
+
+
+def _ip_literal(text: str) -> str | None:
+    found = set()
+    for value in _IP_LITERAL.findall(text):
+        try:
+            found.add(str(IPv4Address(value)))
+        except AddressValueError:
+            continue
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def _option_named(view: str, option: str, text: str) -> bool:
+    return any(_word_in(word, text) for word in OPTION_WORDS.get(view, {}).get(option, ()))
+
+
+def _specific_view(text: str) -> str | None:
+    """Specific requests beat an overlapping generic screen name or kind."""
+    named = set()
+    if _option_named("sockets", "filters", text) or _option_named("sockets", "timewait", text):
+        named.add("sockets")
+    if any(_word_in(word, text) for word in VIEW_WORDS["conntrack"]):
+        named.add("conntrack")
+    if _option_named("namespaces", "host", text):
+        named.add("namespaces")
+    if _option_named("files", "cached", text):
+        named.add("files")
+    if any(_word_in(word, text) for word in VIEW_WORDS["open-files"]):
+        named.add("open-files")
+    if (any(_word_in(word, text) for word in ("토큰", "자격증명", "비밀정보", "credential", "token"))
+            and any(_option_named("secrets", key, text) for key in ("cross_pod", "cross_node", "sightings"))):
+        named.add("secrets")
+    if _option_named("between", "cross_node", text) and any(
+            _word_in(word, text) for word in ("통신", "관계", "between")):
+        named.add("between")
+    if _word_in("객체", text) and any(
+            _word_in(word, text) for word in ("소켓", "연결 근거", "커널 자원", "파일 디스크립터")):
+        named.add("bindings")
+    if _ports(text) and not named and not any(
+            _word_in(word, text) for word in ("행위", "요청", "세션", "트래픽 통계")):
+        named.add("sockets")
+    return next(iter(named)) if len(named) == 1 else None
+
+
+def _ground_selectors(screen: dict, question: str, text: str, changes: list[str]) -> dict:
+    view = screen["view"]
+    proposed = screen.get("option", [])
+    named = [option for option in OPTIONS.get(view, {}) if _option_named(view, option, text)]
+    # Keep an explicit two-option choice in the model's order when the
+    # question mentions it. The remaining slots get the deterministic cues.
+    chosen = list(dict.fromkeys([*(option for option in proposed if option in named), *named]))[:OPTION_LIMIT]
+    if proposed != chosen:
+        changes.append(f"질문의 표현으로 옵션 지정({view}: {', '.join(chosen) or '없음'})")
+    if chosen:
+        screen["option"] = chosen
+    else:
+        screen.pop("option", None)
+    if view in _PORT_VIEWS:
+        ports = _ports(text)
+        query = screen.get("query", "")
+        if query.isascii() and query.isdigit() and query not in ports:
+            screen.pop("query")
+            changes.append("포트로 지정되지 않은 숫자 조건은 빼고 조회")
+        if len(ports) == 1 and not screen.get("query"):
+            port = next(iter(ports))
+            screen["query"] = port
+            changes.append(f"질문의 포트 번호로 조회({port})")
+        elif not ports and not screen.get("query") and (address := _ip_literal(text)):
+            screen["query"] = address
+            changes.append(f"질문의 IP 주소로 조회({address})")
+    if not screen.get("query"):
+        pattern = {"pods": _NAMESPACE, "find": _FIND_LITERAL}.get(view)
+        if pattern is not None and (match := pattern.search(question)):
+            screen["query"] = match[1]
+            changes.append(f"질문에 명시한 검색어로 조회({view})")
+    return screen
 
 
 # Lists that cannot show a kind of drift or activity: a question that names
@@ -154,7 +263,9 @@ def ground(plan: dict, question: str) -> dict:
     and adds the screen whose title the question names when the model chose
     another ("세션" → sessions, not between). 12-01 RS04 run; screens rrudrok
     27204e2 removed (ATT&CK, chains) go to the nearest one, said on the screen."""
-    text = (question or "").lower()
+    question = question or ""
+    text = question.lower()
+    preferred = _specific_view(text)
     changes = []
     screens = []
     for screen in plan["screens"]:
@@ -180,7 +291,7 @@ def ground(plan: dict, question: str) -> dict:
     # A kind the question names in its own words, when no chosen screen can show
     # it: "httpd로 이름을 바꾼 프로세스" went to the pod list (12-01 EC2, v10 run).
     named_kinds = [(view, kind) for view, kinds in KINDS.items() for kind in kinds if _names(text, kind)]
-    if len(named_kinds) == 1:
+    if len(named_kinds) == 1 and (preferred is None or preferred == named_kinds[0][0]):
         view, kind = named_kinds[0]
         if not any(s["view"] == view for s in screens):
             new = {"view": view, "kind": kind}
@@ -190,10 +301,12 @@ def ground(plan: dict, question: str) -> dict:
             else:
                 changes.append(f"질문이 말한 종류의 화면 추가({view}, kind={kind})")
                 screens = [*screens[:MAX_SCREENS - 1], new]
-    named_views = [view for view, words in VIEW_WORDS.items() if any(word in text for word in words)]
+    named_views = [preferred] if preferred else [
+        view for view, words in VIEW_WORDS.items() if any(_word_in(word, text) for word in words)]
     if len(named_views) == 1:
         wanted = named_views[0]
-        covered = any(s["view"] == wanted or (s["view"] == "pod" and s.get("section") == _SECTION_FOR.get(wanted))
+        covered = any(s["view"] == wanted or (s["view"] == "pod" and wanted in _SECTION_FOR
+                                               and s.get("section") == _SECTION_FOR[wanted])
                       for s in screens)
         if not covered:
             new = {"view": wanted}
@@ -221,7 +334,13 @@ def ground(plan: dict, question: str) -> dict:
         if any(word in text for word in words) and new not in screens and len(screens) < MAX_SCREENS:
             screens.append(new)
             changes.append(f"관련 검색어로 한 번 더 조회({view}, query={query}: {why})")
-    grounded = dict(plan, screens=screens)
+    grounded = dict(plan, screens=[])
+    for screen in screens:
+        fixed = _ground_selectors(screen, question, text, changes)
+        if fixed not in grounded["screens"]:
+            grounded["screens"].append(fixed)
+    if grounded["need"] == INVESTIGATE and len(grounded["screens"]) < 2:
+        grounded.update(need=SHOW, mode="fixed", asked=INVESTIGATE)
     if changes:
         grounded["adjusted"] = changes
     return grounded
