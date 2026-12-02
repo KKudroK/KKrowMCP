@@ -160,9 +160,9 @@ def _body(lines, line_pcs, blocks, calls, selected):
         else:
             clipped.add(start)
             if "callee" in record:
-                # Keep a later resolved call by replacing the last plain line,
-                # without making the per-block collector unbounded.
-                replace = next((i for i in reversed(range(len(rows))) if "callee" not in rows[i]), None)
+                # Preserve the first mapped statement of the block when
+                # retaining a later resolved call within the fixed limit.
+                replace = next((i for i in range(len(rows) - 1, 0, -1) if "callee" not in rows[i]), None)
                 if replace is not None:
                     rows[replace] = record
     return found, clipped
@@ -217,9 +217,9 @@ def project_code_flow(flow, lines, *, visible):
             return
         found, clipped = _body(lines, line_pcs, blocks, calls, starts)
         for excerpts in found.values():
-            excerpts.sort(key=lambda line: ("callee" not in line, line["line"]))
-        # Keep a short excerpt from each arm before using space for longer
-        # blocks, with named calls available even near a block's end.
+            excerpts[1:] = sorted(excerpts[1:], key=lambda line: ("callee" not in line, line["line"]))
+        # Give every block its first statement before allocating room for
+        # named calls and additional statements.
         for i in range(_MAX_LINES):
             for start in starts:
                 record = records[start]
