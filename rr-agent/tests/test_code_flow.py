@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from mcp_server.code_flow import project_code_flow
 from mcp_server.service import Service
@@ -145,3 +146,15 @@ class CodeFlowProjectionTests(unittest.TestCase):
         self.assertLessEqual(len(target["lines"]), 5)
         self.assertIn({"line": 141, "text": "runtime.morestack_noctxt()", "callee": "runtime.morestack_noctxt"},
                       target["lines"])
+
+    def test_bounded_projection_preserves_block_entry_before_later_call(self):
+        raw = fixture()
+        lines = raw["pseudocode_text"].splitlines()
+        lines[62] = "rax = runtime.some_call()"
+        raw["pseudocode_line_map"].append({"line": 63, "pcs": ["0x214"]})
+        raw["calls"].append({"pc": "0x214", "target_name": "runtime.some_call", "target_status": "resolved_name"})
+        with patch("mcp_server.code_flow._MAX_BYTES", 1800):
+            data = project_code_flow(raw, lines, visible=120)
+        target = next(row for row in data["blocks"] if row["start"] == "0x210")
+        self.assertEqual(target["lines"], [{"line": 62, "text": "local_190 := rdi"}])
+        self.assertTrue(target["truncated"])
