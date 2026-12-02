@@ -35,8 +35,8 @@ class GroundingTests(unittest.TestCase):
                          [{"view": "timeline"}])
 
     def test_screen_title_wins_over_a_similar_screen(self):
-        grounded = ground(plan({"view": "between"}), "연결 근거 보여 줘")
-        self.assertEqual(grounded["screens"], [{"view": "chains"}])
+        grounded = ground(plan({"view": "between"}), "세션 보여 줘")
+        self.assertEqual(grounded["screens"], [{"view": "sessions"}])
 
     def test_masquerade_words_pick_identity_mismatch(self):
         grounded = ground(plan({"view": "drift", "kind": "unlinked_artifact", "query": "httpd"}),
@@ -57,37 +57,38 @@ class GroundingTests(unittest.TestCase):
         grounded = ground(plan({"view": "pod", "section": "sessions"}), "jupyter 파드 세션 보여 줘")
         self.assertEqual(grounded["screens"], [{"view": "pod", "section": "sessions"}])
 
-    def test_host_share_screen_keeps_both_kinds(self):
-        self.assertEqual(ground(plan({"view": "share-host"}), "호스트 공유 보여 줘")["screens"], [{"view": "share-host"}])
+    def test_host_access_screen_without_a_kind(self):
+        self.assertEqual(ground(plan({"view": "host-accesses"}), "호스트 접근 보여 줘")["screens"], [{"view": "host-accesses"}])
 
 
 def proc(pid, ppid, comm):
-    return {"process": {"host_pid": pid, "ppid": ppid, "comm": comm, "match_status": "core"}, "exe_path": f"/bin/{comm}"}
+    return {"host_pid": pid, "ppid": ppid, "comm": comm, "lifecycle": "live", "exe_path": f"/bin/{comm}"}
 
 
 class ScreenTests(unittest.TestCase):
     def test_lineage_is_parent_first_and_indented(self):
         rows = [proc(30, 20, "sh"), proc(10, 1, "tini"), proc(20, 10, "python3"), proc(40, 10, "httpd")]
-        self.assertEqual([r["process"]["host_pid"] for r in tree_order(rows)], [10, 20, 30, 40])
+        self.assertEqual([r["host_pid"] for r in tree_order(rows)], [10, 20, 30, 40])
         envelope = {"id": "E-0123456789abcdef", "view": "pod", "selector": {"section": "tree"},
                     "digest": {"pod": {"label": "ns/p"}, "section": "tree", "lists": {"processes": 4}},
                     "data": {"processes": tree_order(rows)}}
         text, count = render_screen(envelope)
         self.assertEqual(count, 4)
-        self.assertIn("1. pid 10 tini · /bin/tini · 부모 pid 1", text)
+        self.assertIn("1. pid 10 tini · /bin/tini · 부모 pid 1 · live", text)
         self.assertIn("2. └ pid 20 python3", text)
         self.assertIn("3.   └ pid 30 sh", text)
         self.assertIn("4. └ pid 40 httpd", text)
 
-    def test_partial_says_why_and_boot_clock_is_not_a_time_of_day(self):
-        table = summarize("summary", {"overall_status": "partial", "counts": {"pods": 43},
-                                      "engines": [{"engine_name": "kernel", "status": "partial", "error_count": 2, "warning_count": 0},
-                                                  {"engine_name": "runtime", "status": "ok"}],
-                                      "capture_windows": [{"node_name": "k8s-worker1", "started": "+101.2s", "finished": "+103.0s",
-                                                           "clock_domain": "KERN_BOOT_NS"}]})
+    def test_partial_says_why(self):
+        table = summarize("summary", {"overall_status": "partial", "unique_pods": 43, "counts": {"processes": 9},
+                                      "diagnostic_counts": {"error": 2, "warning": 0, "info": 1},
+                                      "nodes": [{"node_name": "k8s-worker1", "capture_started_at": "2026-12-02T04:19:51Z",
+                                                 "capture_ended_at": None, "capture_policy": "kernel-focused"}]})
         text = "\n".join(digest_lines("summary", table))
-        self.assertIn("완료되지 않은 엔진이 있어 일부 결과만 있습니다: kernel(partial, 오류 2)", text)
-        self.assertIn("부팅 후 경과 시간 기준, 실제 시각 아님", text)
+        self.assertIn("파드 43 · 프로세스 9", text)
+        self.assertIn("분석 진단: 오류 2 · 정보 1", text)
+        self.assertIn("일부 결과만 있습니다", text)
+        self.assertIn("노드 k8s-worker1 · 수집 정책 kernel-focused · 수집 2026-12-02T04:19:51Z ~ ?", text)
 
     def test_same_name_pods_fit_on_one_short_line(self):
         rows = [{"pod_name": f"job-{n}", "pod_namespace": "lab", "pod_uid": f"u{n}{k}", "state": "dead"}
@@ -102,16 +103,37 @@ class ScreenTests(unittest.TestCase):
                 {"pod_name": "y", "pod_namespace": "aes-demo", "pod_uid": "c"}]
         self.assertIn("네임스페이스: aes-demo 2 · rs04-fileless 1", digest_lines("pods", summarize("pods", rows)))
 
-    def test_attack_rows(self):
-        rows = [{"technique": {"id": "T1036.005", "name": "Match Legitimate Name or Location"}, "status": "observed",
-                 "behavior": "httpd runs a deleted /tmp/.perfcc", "node": "k8s-worker1", "pod_name": "jupyter-notebook",
-                 "pod_uid": "u", "evidence_ids": ["drift:1", "drift:2"]}]
-        table = summarize("attack", rows)
-        envelope = {"id": "E-0123456789abcdef", "view": "attack", "selector": {}, "digest": table, "data": rows}
-        text, _ = render_screen(envelope)
-        self.assertIn("공격 기법(ATT&CK) 1건", text)
-        self.assertIn("1. T1036.005 Match Legitimate Name or Location · observed · jupyter-notebook", text)
-        self.assertIn("근거 2건", text)
+    def test_code_rows_and_one_function(self):
+        rows = [{"unit_id": "u:1", "name": "main.main", "comm": "stratum_miner", "host_pid": 3083, "dialect": "go",
+                 "start_addr": "0x4ecda0", "status": "complete", "pod_name": "api-gateway", "pod_namespace": "rs01"}]
+        envelope = {"id": "E-0123456789abcdef", "view": "code", "selector": {"query": "main.main"},
+                    "digest": {**summarize("code", rows), "same_name": 2, "query": "main.main"}, "data": rows}
+        text, count = render_screen(envelope)
+        self.assertEqual(count, 1)
+        self.assertIn("1. main.main · stratum_miner pid 3083 · go · 0x4ecda0 · complete · rs01/api-gateway", text)
+        self.assertIn("같은 이름 함수(main.main)가 2곳에 있습니다", text)
+        detail = Service.code_detail({"unit": rows[0], "flow": {"status": "complete", "instruction_count": 470,
+                                      "pseudocode_mode": "structured",
+                                      "pseudocode_text": "func main.main() {\n\tr12 = rsp - 0x1180\n}",
+                                      "calls": [{"target_name": "flag.(*FlagSet).String"}] * 3,
+                                      "literals": [{"text": "127.0.0.1:3333"}], "disassembly_text": "x" * 25000},
+                                      "incoming_edges": [{"caller_name": "runtime.main"}]})
+        self.assertNotIn("disassembly_text", json.dumps(detail))
+        envelope = {"id": "E-0123456789abcdef", "view": "code", "selector": {"query": "main.main"},
+                    "digest": summarize("code", detail), "data": detail}
+        text, count = render_screen(envelope)
+        self.assertEqual(count, 0)
+        self.assertIn("함수 main.main · go · stratum_miner pid 3083 · rs01/api-gateway · 명령어 470개 · complete", text)
+        self.assertIn("의사코드 3줄 (구조화)", text)
+        self.assertIn("│ func main.main() {\n│     r12 = rsp - 0x1180\n│ }", text)
+        self.assertIn("호출하는 함수 1개: flag.(*FlagSet).String ×3", text)
+        self.assertIn('문자열 1개: "127.0.0.1:3333"', text)
+        self.assertIn("이 함수를 부르는 곳: runtime.main", text)
+        shown = style.render(text, color=True, width=100)
+        self.assertIn("\x1b[38;5;110mfunc\x1b[0m", shown)
+        self.assertIn("\x1b[38;5;179m0x1180\x1b[0m", shown)
+        plain = style.render(text, color=False, width=100)
+        self.assertIn("│ func main.main() {\n│     r12 = rsp - 0x1180\n│ }", plain)  # one block, no blank lines
 
     def test_paths_inside_the_dump_are_shown(self):
         envelope = {"id": "E-0123456789abcdef", "view": "drift", "selector": {}, "digest": {"total": 1},
@@ -131,6 +153,8 @@ class MessageTests(unittest.TestCase):
                 if re.search(pattern, raw, re.I):
                     return build({"raw": raw})
         self.assertIn("show attack", say("rrudrok exited 2: error: unrecognized subcommand 'attack'"))
+        self.assertIn("스키마 v10", say("rrudrok exited 1: error [query_error]: Catalog schema v10 is not supported; "
+                                      "re-run 'rrudrok analyze' to produce a v13 catalog"))
         text = say("rrudrok exited 2: unknown field `node`, expected one of `kernel_dump`, `isf`, `pod_manifests`")
         self.assertIn("모르는 항목 node", text)
         self.assertIn("kernel_dump, isf, pod_manifests", text)
@@ -269,7 +293,7 @@ class FindRowsTests(unittest.TestCase):
             def show(self, path, view, **kwargs):
                 return dossier
         result = self.service(CLI()).call("find_rows", {"run_id": "r1", "view": "pod", "pod": "u", "section": "tree",
-                                                        "where": {"process.host_pid": 2747}})
+                                                        "where": {"host_pid": 2747}})
         self.assertEqual(result["matched"], 1)
         self.assertEqual(result["evidence"]["data"][0]["_list"], "processes")
         self.assertEqual(result["evidence"]["data"][0]["exe_path"], "/bin/httpd")
@@ -291,8 +315,8 @@ class IOCScanTests(unittest.TestCase):
             def show(self, path, view, **kwargs):
                 self.views.append(view)
                 if view == "between":
-                    return {"relations": [{"dst_endpoint": "192.168.76.10:18082"}, {"dst_endpoint": "8.8.4.4:443"}]}
-                if view == "requests":
+                    return [{"dst_endpoint": "192.168.76.10:18082"}, {"dst_endpoint": "8.8.4.4:443"}]
+                if view == "sessions":
                     from mcp_server.rrudrok_cli import CLIError
                     raise CLIError("rrudrok exited 2")
                 return []
@@ -307,10 +331,10 @@ class IOCScanTests(unittest.TestCase):
         self.assertEqual(set(cli.views), set(Service.IOC_VIEWS))
         self.assertEqual([i["value"] for i in result["items"]], ["8.8.4.4"])
         self.assertEqual(result["private_ips"], {"192.168.76.10": 1})
-        self.assertEqual(result["failed"], ["requests"])
+        self.assertEqual(result["failed"], ["sessions"])
         text = render_result(result)
         self.assertIn("관측된 공개 지표: 1개", text)
-        self.assertIn("읽지 못한 결과: Go HTTP 요청", text)
+        self.assertIn("읽지 못한 결과: 세션", text)
         self.assertIn("192.168.76.10", text)
 
 

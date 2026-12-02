@@ -526,11 +526,13 @@ class Router:
         if any(x in q for x in ("덤프", "dump", "디스크", "disk", "서버", "정리", "cleanup", "감사", "분석 목록", "runs")):
             action = "cleanup" if "정리" in q or "cleanup" in q else "server_status" if any(x in q for x in ("디스크", "disk", "서버")) else "get_audit" if "감사" in q else "list_runs" if "runs" in q or "분석 목록" in q else "list_dumps"
             return RouteDecision("server", mentions=mentions, action=action)
-        aliases = {"diff": ("레플리카", "차이", "달라", "비교"), "pods": ("파드 목록", "pods"),
-                   "timeline": ("순서", "타임라인", "timeline"), "between": ("통신", "between"),
-                   "chains": ("사슬", "연결 근거", "체인", "chains"), "sessions": ("세션", "sessions"),
-                   "drift": ("memfd", "변조", "drift"), "secrets": ("키", "토큰", "secrets"),
-                   "pod": ("파드 자세", "pod detail"), "summary": ("전체", "요약", "summary")}
+        aliases = {"code": ("코드", "함수", "code"), "diff": ("레플리카", "차이", "달라", "비교"),
+                   "pods": ("파드 목록", "pods"), "timeline": ("순서", "타임라인", "timeline"),
+                   "between": ("통신", "between"), "sessions": ("세션", "sessions"),
+                   "processes": ("프로세스", "processes"), "activities": ("행위", "activities"),
+                   "indicators": ("지표", "indicators"), "drift": ("memfd", "변조", "drift"),
+                   "secrets": ("키", "토큰", "secrets"), "pod": ("파드 자세", "pod detail"),
+                   "summary": ("전체", "요약", "summary")}
         if any(x in q for x in ("파 봐", "파봐", "뭘 했", "조사해", "codeact")):
             return RouteDecision("query", "codeact", mentions=mentions)
         for view, words in aliases.items():

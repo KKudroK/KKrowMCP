@@ -107,11 +107,20 @@ _RULES = (
      lambda c: "분석 결과가 아직 다 저장되지 않았습니다"
                + (" (ATT&CK 판정 전)" if "ATT&CK" in c["raw"] else "")
                + ". 분석이 끝났는지 상태를 확인하고, 끝났는데도 같으면 그 rrudrok 버전으로 다시 분석해야 합니다."),
-    # An older rrudrok on the server (12-01 EC2: no `show attack`).
+    # A result written by an older rrudrok (12-02 EC2: every v10 run after 27204e2).
+    (r"Catalog schema v(\d+) is not supported",
+     lambda c: "이 분석 결과(run)는 예전 rrudrok"
+               + (f"(스키마 v{m.group(1)})" if (m := re.search(r"schema v(\d+)", c["raw"])) else "")
+               + "로 만든 것이라 지금 서버의 rrudrok으로는 읽지 못합니다. 같은 덤프를 다시 분석한 run을 골라 주세요."),
+    # A view this rrudrok does not have (capabilities, or an older binary).
     (r"unrecognized subcommand",
-     lambda c: "서버의 rrudrok 버전에는 이 조회가 없습니다"
+     lambda c: "서버의 rrudrok에는 이 조회가 없습니다"
                + (f"(show {m.group(1)})" if (m := re.search(r"unrecognized subcommand '([\w-]+)'", c["raw"])) else "")
-               + ". rrudrok를 최신 버전(1.0.1 이상)으로 바꾸고, 필요하면 그 버전으로 다시 분석해야 볼 수 있습니다."),
+               + ". 다른 화면으로 물어보거나, 이 조회가 있는 rrudrok으로 바꿔야 합니다."),
+    (r"unsupported_filter|is not applicable to `show",
+     lambda c: "이 화면은 그 조건(파드·노드·PID)으로 좁힐 수 없습니다. 조건 없이 다시 물어봐 주세요."),
+    (r"Code unit '[^']*' not found",
+     lambda c: "그 이름이나 주소의 함수를 복원 결과에서 찾지 못했습니다. 함수 목록(예: 함수 목록 보여 줘)에서 이름을 확인해 주세요."),
     # case.json written for another rrudrok version (12-01: the Drive case.json had node, k8s_node_name, ...).
     (r"unknown field `",
      lambda c: "case.json 형식이 서버의 rrudrok 버전과 맞지 않습니다"

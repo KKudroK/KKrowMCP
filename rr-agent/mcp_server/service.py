@@ -14,8 +14,8 @@ from datetime import datetime, timezone
 
 from .audit import AuditStore
 from .config import Config, confined, identifier
-from .digest import ALL_POD_LISTS, POD_LISTS, order, page, pod_label, shown_lists, summarize
-from .rrudrok_cli import CLIError, RrudrokCLI
+from .digest import ALL_POD_LISTS, POD_LISTS, order, page, pod_label, pod_part, shown_lists, summarize
+from .rrudrok_cli import CLIError, RrudrokCLI, error_text
 from .shaping import bounded, canonical, digest, redact, shape
 
 
@@ -23,7 +23,7 @@ TOOL_ARGUMENTS = {
     "list_dumps": set(), "list_runs": set(), "server_status": set(),
     "check_case": {"case_id"}, "start_analysis": {"case_id","verify_hashes"},
     "get_status": {"run_id"}, "list_pods": {"run_id"},
-    "get_result": {"run_id","view","pod","kind","query","section","limit","offset","pid","node","left","right","namespace","detail"},
+    "get_result": {"run_id","view","pod","kind","query","section","limit","offset","pid","node","detail","unit"},
     "find_rows": {"run_id","view","where","fields","limit","pod","kind","query","section"},
     "get_audit": {"run_id","limit"}, "cleanup": {"target","dry_run"},
     "extract_iocs": {"run_id"}, "lookup_iocs": {"run_id","items"},
@@ -220,7 +220,15 @@ class Service:
         meminfo=Path("/proc/meminfo")
         if meminfo.exists():
             memory={k:int(v.split()[0])*1024 for k,v in (s.split(":",1) for s in meminfo.read_text().splitlines()) if k in {"MemTotal","MemAvailable"}}
-        return {"status":"ok","disk":{"total":disk.total,"free":disk.free,"used":disk.used},"memory":memory,"jobs":self.list_runs()["runs"]}
+        from .rrudrok_cli import COMMANDS
+        caps=self.capabilities()
+        rrudrok={"schema_version":caps.get("schema_version"),"commands":len(caps.get("commands") or {})}
+        if caps.get("commands"):
+            rrudrok["missing"]=sorted(v for v in COMMANDS if v not in caps["commands"])
+        elif caps.get("error"):
+            rrudrok["error"]=caps["error"]
+        return {"status":"ok","disk":{"total":disk.total,"free":disk.free,"used":disk.used},"memory":memory,
+                "rrudrok":rrudrok,"jobs":self.list_runs()["runs"]}
 
     def _check_file(self,case_id):
         return confined(self.config.paths.state,self.config.paths.state/"checks"/(identifier(case_id)+".json"))
@@ -295,42 +303,171 @@ class Service:
             raise
         return {"status":"started","run_id":run_id,"case_id":p["case_id"]}
 
+    def capabilities(self) -> dict:
+        """What this rrudrok's `show` offers (`show capabilities --json`), read once.
+
+        rr-agent's views that rrudrok does not have are refused with rrudrok's
+        own words (unrecognized subcommand) before any query, and --pod/--node/
+        --pid go only to commands that list them. An rrudrok without
+        capabilities (before 27204e2) leaves the built-in list in place."""
+        if getattr(self,"_caps",None) is None:
+            try:
+                caps=self.cli.capabilities()
+            except (CLIError,AttributeError,ValueError,TypeError) as exc:
+                caps={"commands":{},"error":error_text(str(exc))[:200]}
+            if caps.get("commands") and hasattr(self.cli,"use_capabilities"):
+                self.cli.use_capabilities(caps)
+            self._caps=caps
+        return self._caps
+
+    def _check_view(self,view):
+        commands=self.capabilities().get("commands") or {}
+        if commands and view not in commands:
+            raise CLIError(f"rrudrok has no `show {view}`: unrecognized subcommand '{view}'")
+
     def get_result(self,run_id,view="summary",limit=50,offset=0,**kwargs):
         if type(limit) is not int or not 1<=limit<=self.config.limits.max_rows:raise ValueError("Invalid row limit")
         if type(offset) is not int or not 0<=offset<=1000000:raise ValueError("Invalid offset")
         status=self.get_status(run_id)
         if status["status"]!="complete":return {"status":"not_ready","run_id":run_id,"job_status":status["status"]}
+        self._check_view(view)
         selector={**kwargs,"limit":limit,"offset":offset}
         path=self._run(run_id)
+        unit=kwargs.pop("unit",None)
+        if unit is not None and view!="code":raise ValueError("unit is only for the code view")
+        if view=="code" and (kwargs.get("query") or unit):
+            return self._code(run_id,path,kwargs,limit,offset,unit=unit)
         try:
             # Every row, so the digest counts the whole result (rrudrok JSON has
             # no totals); the shown page is cut from it afterwards.
             full=self.cli.show(path,view,limit=limit,offset=0,all=True,**kwargs)
-            shown=page(view,full,offset,limit)
             table=summarize(view,full,selector)
+            shown=page(view,pod_part(full,kwargs.get("section")) if view=="pod" else full,offset,limit)
         except CLIError as exc:
             if "raw result limit" not in str(exc):raise
             # Too large to read whole: one page, and the digest says so.
             full=self.cli.show(path,view,limit=limit,offset=offset,**kwargs)
-            shown=page(view,full,0,limit)
+            shown=page(view,pod_part(full,kwargs.get("section")) if view=="pod" else full,0,limit)
             table={**summarize(view,full,selector),"partial":True}
-        if (kwargs.get("kind") or kwargs.get("query")) and isinstance(full,list):
+        if view=="find":
+            shown=self._find_values(shown)
+        if (kwargs.get("kind") or kwargs.get("query")) and isinstance(full,list) and view!="find":
             # How many without the condition: "memfd 있어?" → 0 of 16, and a
             # kind the question did not ask for (11-30 EC2: "타임라인 보여 줘"
             # got kind=sandbox, 2 of 76) shows its whole count beside it.
             try:
                 base=self.cli.show(path,view,limit=1,offset=0,all=True,**{k:v for k,v in kwargs.items() if k not in ("kind","query")})
                 if isinstance(base,list):table["unfiltered_total"]=len(base)
-            except CLIError:
+            except (CLIError,ValueError):
                 pass
         evidence=shape(run_id,view,shown,self.config.limits.result_bytes,self.roots,selector=selector,summary=table,raw=full,
                        protect=shown_lists(view,selector))
         self.audit.save_evidence(evidence)
         return {"status":"ok","evidence":evidence}
 
+    # find hits whose matched text is a name or a path, not a payload: shown as
+    # "matched" (still string-redacted). Other previews stay masked.
+    _FIND_PLAIN=frozenset({"process","file","drift_file","drift","socket","pod","code_unit","indicator",
+                           "peer_relation","host_access","carved_artifact","goroutine","node"})
+
+    @classmethod
+    def _find_values(cls,rows):
+        if not isinstance(rows,list):return rows
+        out=[]
+        for row in rows:
+            if isinstance(row,dict) and str(row.get("entity_kind")) in cls._FIND_PLAIN and "preview" in row:
+                row={("matched" if k=="preview" else k):v for k,v in row.items()}
+            out.append(row)
+        return out
+
+    # Pseudocode kept for one function: lines and bytes (the envelope is 12 KB).
+    CODE_LINES,CODE_BYTES,CODE_LINE_CHARS=120,6500,160
+
+    def _code(self,run_id,path,kwargs,limit,offset,unit=None):
+        """`code` with a function name (or address): that function's code when
+        it is one function, else the matching functions as rows.
+
+        The same name is in several processes (RS01 12-02: main.main in
+        stratum_pool, stratum_miner, peirates, api_gateway), and `show code
+        main.main` picks one of them silently, so rr-agent lists the
+        candidates and the question (or #n) chooses. A word that is no
+        function but a process name (irc_bioset) lists that process's functions."""
+        query=kwargs.get("query") or ""
+        scope={k:kwargs[k] for k in ("pod","pid","node") if kwargs.get(k) is not None}
+        selector={**kwargs,"limit":limit,"offset":offset,**({"unit":unit} if unit else {})}
+        exact,note,rows=[],None,[]
+        if unit:
+            unit={"unit_id":unit,"host_pid":kwargs.get("pid")}
+        elif query.lower().startswith("0x"):
+            unit={"unit_id":query,"host_pid":kwargs.get("pid")}
+        else:
+            listed=self.cli.show(path,"code",limit=1,offset=0,all=True,query=query,kind=kwargs.get("kind"),**scope)
+            rows=[r for r in listed if isinstance(r,dict)] if isinstance(listed,list) else []
+            low=query.lower()
+            exact=[r for r in rows if str(r.get("name") or "").lower()==low or r.get("unit_id")==query]
+            if not rows:
+                every=self.cli.show(path,"code",limit=1,offset=0,all=True,kind=kwargs.get("kind"),**scope)
+                rows=[r for r in every if isinstance(r,dict) and low in
+                      (str(r.get("comm") or "").lower(),Path(str(r.get("module_path") or "")).name.lower())] \
+                     if isinstance(every,list) else []
+                note="process" if rows else None
+            chosen=exact or rows
+            if len(chosen)==1 and note is None:
+                unit=chosen[0]
+        if unit is None:
+            table={**summarize("code",rows,selector),"query":query}
+            if note=="process":
+                table["process_functions"]=True
+            elif len(exact)>1:
+                table["same_name"]=len(exact)
+                rows=exact
+            evidence=shape(run_id,"code",page("code",rows,offset,limit),self.config.limits.result_bytes,self.roots,
+                           selector=selector,summary=table,raw=rows)
+            self.audit.save_evidence(evidence)
+            return {"status":"ok","evidence":evidence}
+        pid=unit.get("host_pid") if type(unit.get("host_pid")) is int else None
+        detail=self.cli.code_unit(path,str(unit["unit_id"]),view="pseudocode",
+                                  pid=pid,pod=None if pid else scope.get("pod"),node=scope.get("node"))
+        compact=self.code_detail(detail)
+        evidence=shape(run_id,"code",compact,self.config.limits.result_bytes,self.roots,selector=selector,
+                       summary=summarize("code",compact,selector),raw=detail)
+        self.audit.save_evidence(evidence)
+        return {"status":"ok","evidence":evidence}
+
+    @classmethod
+    def code_detail(cls,detail) -> dict:
+        """One function for the screen: who it is, its pseudocode (bounded),
+        what it calls, its strings and who calls it. No disassembly."""
+        detail=detail if isinstance(detail,dict) else {}
+        unit=detail.get("unit") if isinstance(detail.get("unit"),dict) else {}
+        flow=detail.get("flow") if isinstance(detail.get("flow"),dict) else {}
+        lines,used=[],0
+        text=flow.get("pseudocode_text") if isinstance(flow.get("pseudocode_text"),str) else ""
+        every=text.splitlines()
+        for line in every[:cls.CODE_LINES]:
+            line=line if len(line)<=cls.CODE_LINE_CHARS else line[:cls.CODE_LINE_CHARS-1]+"…"
+            used+=len(line.encode("utf-8"))+1
+            if used>cls.CODE_BYTES:break
+            lines.append(line)
+        calls={}
+        for call in flow.get("calls") or []:
+            if isinstance(call,dict):
+                name=call.get("target_name") or call.get("target")
+                if isinstance(name,str) and name:calls[name]=calls.get(name,0)+1
+        literals=[l.get("text") for l in flow.get("literals") or [] if isinstance(l,dict) and isinstance(l.get("text"),str) and l["text"].strip()]
+        callers=[e.get("caller_name") for e in detail.get("incoming_edges") or [] if isinstance(e,dict) and isinstance(e.get("caller_name"),str)]
+        keep=("unit_id","name","comm","host_pid","pod_name","pod_namespace","pod_uid","module_path","kind","dialect","start_addr","end_addr",
+              "source_file","source_line","status")
+        return {"unit":{k:unit.get(k) for k in keep if unit.get(k) is not None},
+                "status":flow.get("status"),"mode":flow.get("pseudocode_mode"),"instruction_count":flow.get("instruction_count"),
+                "pseudocode":lines,"pseudocode_lines":len(every),
+                "calls":[{"name":n,"count":c} for n,c in sorted(calls.items(),key=lambda kv:-kv[1])[:15]],"call_count":len(calls),
+                "literals":[l[:80] for l in literals[:12]],"literal_count":len(literals),
+                "callers":list(dict.fromkeys(callers))[:8],"incoming":len(detail.get("incoming_edges") or []),
+                "issues":[str(i)[:120] for i in (flow.get("issues") or [])[:4]]}
+
     # Lists inside dict-shaped results that find_rows searches.
-    _DICT_LISTS={"between":("relations",),"control-sockets":("connections","calls"),"diff":("pairs",),
-                 "share-host":("tasks","accesses")}
+    _DICT_LISTS={}
 
     @staticmethod
     def _field(row,dotted):
@@ -455,7 +592,7 @@ class Service:
         return {"status":"ok","quarantined":len(plan["files"]),"recovery_id":trash.name}
 
     # Views that carry endpoints, URIs and file hashes. Secrets are never scanned.
-    IOC_VIEWS=("between","sessions","requests","chains","drift","timeline")
+    IOC_VIEWS=("indicators","sessions","between","drift")
 
     def extract_iocs(self,run_id):
         """Public indicators of the whole run, not only of screens already viewed.

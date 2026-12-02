@@ -32,6 +32,18 @@ cyan/magenta/yellow mix looked off).
     everything else                        plain
 Color never says that we think a value is good or bad: only grades rrudrok
 or the job wrote are red, amber or green.
+
+Code (lines that start with CODE_PREFIX "│ ", screens.code_lines): rrudrok
+prints pseudocode as plain text (only its header is colored), so rr-agent
+colors it here, like an editor, and keeps the block together: no blank line
+between code lines, no wrapping (a long line is cut with …).
+
+    keyword (func if else for goto return …)   steel blue
+    label loc_4ecda0 (and goto targets)        bold steel blue
+    called function  flag.(*FlagSet).String(   bold
+    string "127.0.0.1:3333"                    sage green
+    number 0x1180, 16                          amber
+    comment // source: …                       gray
 """
 from __future__ import annotations
 
@@ -43,7 +55,10 @@ import unicodedata
 
 RESET = "\x1b[0m"
 ACCENT, AMBER, RED, GREEN, GRAY = "38;5;110", "38;5;179", "38;5;167", "38;5;108", "38;5;245"
-CODES = {"accent": ACCENT, "prompt": "1;" + ACCENT, "title": "1", "number": "1", "category": ACCENT,
+CODE_PREFIX = "│ "
+CODES = {"code_keyword": ACCENT, "code_label": "1;" + ACCENT, "code_call": "1", "code_string": GREEN,
+         "code_number": AMBER, "code_comment": GRAY, "code_bar": GRAY,
+         "accent": ACCENT, "prompt": "1;" + ACCENT, "title": "1", "number": "1", "category": ACCENT,
          "high": "1;" + RED, "medium": AMBER, "done": GREEN, "limit": AMBER, "dim": GRAY, "progress": GRAY,
          "error": "1;" + RED, "label": "1;" + ACCENT, "label_warn": "1;" + AMBER}
 # The kind of answer: its label under the answer line, and the label's color.
@@ -63,8 +78,8 @@ _EVIDENCE_ID = re.compile(r"\[(?:E-[0-9a-f]{16}|[DCS]-[A-Za-z0-9_-]+)\]")
 # Sentences that state a limit of this answer (all fixed texts of screens.py,
 # presentation.py and answer.py). Matched on the whole line.
 _LIMIT = re.compile(r"0건입니다|조회하지 못했습니다|처리하지 못했습니다|읽지 못한|확인하지 못했습니다|"
-                    r"완료되지 않은 엔진|일부만|맞지 않습니다|버전에는 이 조회가 없습니다|빠졌습니다|"
-                    r"아직 다 저장되지 않았습니다|조회 실패")
+                    r"완료되지 않은 엔진|일부만|맞지 않습니다|이 조회가 없습니다|빠졌습니다|읽지 못합니다|"
+                    r"좁힐 수 없습니다|찾지 못했습니다|아직 다 저장되지 않았습니다|조회 실패")
 
 
 def use_color(mode: str = "auto", stream=None) -> bool:
@@ -148,6 +163,42 @@ def style_line(line: str, color: bool, cats: set[str] = frozenset(), role: str |
     return _values(line, cats, role)
 
 
+_CODE_TOKENS = re.compile(
+    r"(?P<comment>//.*$|/\*.*?\*/)"
+    r"|(?P<string>\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])')"
+    r"|(?P<label>\b(?:loc|block|bb|label)_[0-9A-Fa-f]+\b:?)"
+    r"|(?P<keyword>\b(?:func|fn|if|else|for|while|do|return|goto|switch|case|default|break|continue|var|let|mut|"
+    r"defer|go|struct|match|loop|unsafe|const|static|void|nil|null|true|false)\b)"
+    r"|(?P<call>[A-Za-z_$][\w$]*(?:(?:\.|::)(?:\(\*?[\w$]+\)|[\w$]+))*(?=\())"
+    r"|(?P<number>\b0x[0-9A-Fa-f]+\b|\b\d+\b)")
+
+
+def style_code(line: str, color: bool) -> str:
+    """One code line (CODE_PREFIX + text), colored by token (color on)."""
+    if not color:
+        return line
+    body = line[len(CODE_PREFIX):] if line.startswith(CODE_PREFIX) else line
+    out, at = [paint(CODE_PREFIX.rstrip(), "code_bar", True), " "], 0
+    for m in _CODE_TOKENS.finditer(body):
+        out.append(body[at:m.start()] + paint(m.group(0), "code_" + m.lastgroup, True))
+        at = m.end()
+    out.append(body[at:])
+    return "".join(out)
+
+
+def clip(line: str, width: int) -> str:
+    """Cut a line to width columns with … (code lines are not wrapped)."""
+    if cells(line) <= width:
+        return line
+    used, out = 0, []
+    for ch in line:
+        used += cells(ch)
+        if used > width - 1:
+            break
+        out.append(ch)
+    return "".join(out) + "…"
+
+
 def cells(text: str) -> int:
     """Terminal columns a string takes: Hangul and other wide characters count 2."""
     return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 0 if unicodedata.combining(c) else 1
@@ -218,8 +269,16 @@ def render(text: str, *, color: bool = False, spaced: bool = True, width: int | 
     """The whole answer: a blank line and the label, then each line (a blank line between lines when spaced)."""
     width = width or shutil.get_terminal_size((100, 24)).columns
     out = header(tone, color, width)
-    previous_blank = True
+    previous_blank, previous_code = True, False
     for line in (text or "").splitlines():
+        if line.startswith(CODE_PREFIX):
+            # A code block stays together: no blank line inside, cut instead of wrapped.
+            if spaced and not previous_blank and not previous_code:
+                out.append("")
+            out.append(style_code(clip(line, max(20, width - 1)), color))
+            previous_blank, previous_code = False, True
+            continue
+        previous_code = False
         if not line.strip():
             if not previous_blank:
                 out.append("")

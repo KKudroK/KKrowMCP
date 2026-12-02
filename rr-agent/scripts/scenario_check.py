@@ -39,7 +39,8 @@ def truth(service: Service, run_id: str) -> dict:
 
     pods = order("pods", rows("pods"))
     summary = cli.show(path, "summary", limit=1, offset=0)
-    drift = rows("drift")
+    summary = summary if isinstance(summary, dict) else {}
+    drift = order("drift", rows("drift"))
     out = {
         "pods": len(pods),
         "pod_states": dict(Counter(str(p.get("state")) for p in pods)),
@@ -52,9 +53,11 @@ def truth(service: Service, run_id: str) -> dict:
         "sessions": len(rows("sessions")),
         "secrets": len(rows("secrets")),
         "timeline": len(rows("timeline")),
-        "chains": len(rows("chains")),
-        "counts": summary.get("counts", {}) if isinstance(summary, dict) else {},
-        "status": summary.get("overall_status") if isinstance(summary, dict) else None,
+        "between": len(rows("between")),
+        "activities": len(rows("activities")),
+        "unique_pods": summary.get("unique_pods"),
+        "counts": summary.get("counts", {}),
+        "status": summary.get("overall_status"),
         "runs": len(service.list_runs()["runs"]),
     }
     return out
@@ -73,8 +76,8 @@ def scenarios(t: dict) -> list[dict]:
         {"q": "덤프 뭐 있어?", "checks": [("덤프 목록", has("등록된 덤프 입력")), ("고정 문구 없음", lacks("원본 입력 검사 전"))]},
         {"q": "전체 요약 보여 줘", "checks": [
             ("분석 상태", has(f"분석 상태: {t['status']}")),
-            ("파드·프로세스 수", has(f"파드 {counts.get('pods')}", f"프로세스 {counts.get('processes')}")),
-            ("세션·비밀정보 수", has(f"비밀정보 {counts.get('secrets')}", f"세션 버퍼 {counts.get('session_buffers')}"))]},
+            ("파드·프로세스 수", has(f"파드 {t['unique_pods']}", f"프로세스 {counts.get('processes')}")),
+            ("세션·비밀정보 수", has(f"비밀정보 {counts.get('secrets')}", f"세션 {counts.get('sessions')}"))]},
         {"q": "파드 목록 보여 줘", "checks": [
             ("파드 수", has(f"파드 {t['pods']}개")),
             ("1번이 덤프 있는 파드", has(f"1. {first.get('label')} · {first.get('state')}")),
@@ -95,7 +98,7 @@ def scenarios(t: dict) -> list[dict]:
         {"q": "변조 흔적 보여 줘", "checks": [("변조 흔적 수", has(f"변조 흔적 {t['drift']}건"))]},
         {"q": "세션 몇 개야?", "checks": [("세션 수", has(f"세션 {t['sessions']}건"))]},
         {"q": "비밀정보 종류별로 몇 개야?", "checks": [("비밀정보 수", has(f"비밀정보 {t['secrets']}건"))]},
-        {"q": "타임라인 보여 줘", "checks": [("이벤트 수", has(f"타임라인 이벤트 {t['timeline']}건"))]},
+        {"q": "타임라인 보여 줘", "checks": [("항목 수", has(f"타임라인 항목 {t['timeline']}건"))]},
         {"q": "감사 기록 보여 줘", "checks": [("명령·시간 표시", has("결과 조회 ("))]},
         {"q": "점심 뭐 먹지?", "checks": [("범위 밖 안내", has("덤프 분석과 분석 서버 관리만"))]},
         {"q": "통신 관계 보여 줘", "before": f"/pod {first.get('label')}", "checks": [
@@ -114,16 +117,44 @@ def rs04(t: dict) -> list[dict]:
     return [
         {"q": "memfd 흔적 있어?", "before": "/pod", "checks": [("memfd 개수", has(f"변조 흔적 {t['memfd']}건"))]},
         {"q": "변조 흔적 전체 보여 줘", "checks": [("앞 질문의 memfd 조건이 따라오지 않음", has(f"변조 흔적 {t['drift']}건"))]},
-        {"q": "타임라인 보여 줘", "checks": [("종류 조건 없이 전체", has(f"타임라인 이벤트 {t['timeline']}건"))]},
-        {"q": "연결 근거 보여 줘", "checks": [("chains 화면", has(f"연결 근거 {t['chains']}건"))]},
+        {"q": "타임라인 보여 줘", "checks": [("종류 조건 없이 전체", has(f"타임라인 항목 {t['timeline']}건"))]},
+        {"q": "연결 근거 보여 줘", "checks": [("없어진 화면 안내", has("연결 근거(chains) 화면이 없어"))]},
         {"q": "httpd로 이름을 바꾼 프로세스 보여 줘", "checks": [("위장 줄", has("identity_mismatch")),
                                                          ("경로가 가려지지 않음", lacks("[PATH]"))]},
         {"q": "공개 IOC 뭐 있어? 외부 조회 말고", "checks": [("run 전체를 훑음", has("훑은 결과(run 전체)")),
                                                        ("모델 없이", lambda text, agent: True)]},
-        {"q": "공격 기법 보여 줘", "checks": [("화면이나 버전 안내", lambda text, agent: "공격 기법" in text or "rrudrok 버전" in text)]},
+        {"q": "공격 기법 보여 줘", "checks": [("없어진 화면 안내", has("공격 기법(ATT&CK) 화면이 없어"))]},
         {"q": "수상한 프로세스가 뭐고 그게 어떤 변조 흔적이랑 이어지는지 엮어서 봐 줘",
          "checks": [("세션이 끝나지 않음", lambda text, agent: True)]},
         {"q": "분석 목록 보여 줘", "checks": [("앞 질문 뒤에도 계속 답함", has("분석 실행 목록"))]},
+    ]
+
+
+def rs01(t: dict) -> list[dict]:
+    """RS01 (TeamTNT Hildegard) on rrudrok 27204e2 (Schema v13, 12-02): the
+    9 questions of 12-01 plus the code view."""
+    has = lambda *parts: (lambda text, agent: all(p in text for p in parts))  # noqa: E731
+    lacks = lambda *parts: (lambda text, agent: not any(p in text for p in parts))  # noqa: E731
+    return [
+        {"q": "파드 목록 보여 줘", "before": "/pod", "checks": [("파드 수", has(f"파드 {t['pods']}개"))]},
+        {"q": "공격 기법 보여 줘", "checks": [("없어진 화면 안내", has("공격 기법(ATT&CK) 화면이 없어")),
+                                       ("행위 화면", has("■ 행위"))]},
+        {"q": "bioset으로 위장한 프로세스 있어?", "checks": [("irc_bioset", has("irc_bioset"))]},
+        {"q": "ld.so.preload 흔적 보여 줘", "checks": [("libprocesshider.so", has("libprocesshider.so"))]},
+        {"q": "stratum-mock 파드가 누구랑 통신했어?", "checks": [("api-gateway 상대", has("api-gateway")),
+                                                       ("kubectl 지어내지 않음", lacks("kubectl"))]},
+        {"q": "api-gateway 파드 프로세스 보여 줘", "checks": [("계보", has("api_gateway", "peirates", "stratum_miner"))]},
+        {"q": "통신 관계 보여 줘", "checks": [("통신 관계 화면", has("■ 통신 관계"))]},
+        {"q": "공개 IOC 뭐 있어? 외부 조회 말고", "checks": [("run 전체를 훑음", has("훑은 결과(run 전체)", "지표")),
+                                                       ("ATT&CK 링크 없음", lacks("attack.mitre.org"))]},
+        {"q": "전체 요약 보여 줘", "checks": [("분석 상태", has(f"분석 상태: {t['status']}")),
+                                       ("파드 수", has(f"파드 {t['unique_pods']}"))]},
+        {"q": "stratum_miner의 main.main 코드 보여 줘", "before": "/pod", "checks": [
+            ("의사코드", has("의사코드", "│ func main.main")), ("stratum_miner", has("stratum_miner"))]},
+        {"q": "main.main 코드 보여 줘", "checks": [("같은 이름 후보", has("같은 이름 함수(main.main)"))]},
+        {"q": "2번 코드 보여 줘", "checks": [("고른 함수의 의사코드", has("│ func main.main"))]},
+        {"q": "irc_bioset 함수 목록 보여 줘", "checks": [("프로세스의 함수", has("■ 코드"))]},
+        {"q": "api-gateway 파드가 한 일 보여 줘", "checks": [("행위", has("행위"))]},
     ]
 
 
@@ -133,7 +164,7 @@ def main(argv=None):
     parser.add_argument("--run", required=True)
     parser.add_argument("--out", type=Path, default=Path("scenario.json"))
     parser.add_argument("--only", type=int, nargs="*", help="scenario numbers (1-based) to run")
-    parser.add_argument("--set", choices=("base", "rs04"), default="base")
+    parser.add_argument("--set", choices=("base", "rs04", "rs01"), default="base")
     args = parser.parse_args(argv)
 
     service = Service.from_config(args.config)
@@ -148,7 +179,7 @@ def main(argv=None):
     agent.handle("/use " + args.run)
 
     rows = []
-    for number, item in enumerate((rs04 if args.set == "rs04" else scenarios)(t), 1):
+    for number, item in enumerate({"rs04": rs04, "rs01": rs01}.get(args.set, scenarios)(t), 1):
         if args.only and number not in args.only:
             continue
         if item.get("before"):

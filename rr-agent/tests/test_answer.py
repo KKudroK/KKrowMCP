@@ -335,10 +335,10 @@ class IOCPresentationTests(unittest.TestCase):
         self.assertIn("아직 외부로 보내지 않았습니다", text)
         self.assertIn("IP: 203.0.113.7 (근거 2건)", text)
         self.assertIn("공개 지표(공인 IP·도메인·해시)가 없습니다", render_ioc_items([]))
-        text = render_ioc_items([], {"scanned": ["between", "sessions"], "failed": ["requests"],
+        text = render_ioc_items([], {"scanned": ["between", "sessions"], "failed": ["indicators"],
                                      "private_ips": {"192.168.76.10": 3}, "private_ip_count": 1})
         self.assertIn("훑은 결과(run 전체): 통신 관계, 세션", text)
-        self.assertIn("읽지 못한 결과: Go HTTP 요청", text)
+        self.assertIn("읽지 못한 결과: 지표", text)
         self.assertIn("내부·사설 IP 1개는 외부 조회 대상이 아닙니다 (예: 192.168.76.10)", text)
 
 

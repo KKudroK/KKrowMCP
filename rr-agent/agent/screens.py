@@ -11,49 +11,47 @@ from __future__ import annotations
 
 import re
 
-from mcp_server.digest import pod_label, technique_label
+from mcp_server.digest import pod_label, process_flags
 from mcp_server.shaping import redact
 from .router import safe_evidence
+from .style import CODE_PREFIX
 
 ROWS = 10  # numbered rows per screen; memo.MAX_ITEMS is the same
 
 TITLES = {"summary": "전체 요약", "nodes": "노드", "pods": "파드 목록", "diff": "레플리카 비교", "pod": "파드 상세",
-          "secrets": "비밀정보", "control-sockets": "제어 소켓", "share-host": "호스트 공유", "between": "통신 관계",
-          "chains": "연결 근거", "requests": "Go HTTP 요청", "sessions": "세션", "drift": "변조 흔적", "timeline": "타임라인",
-          "attack": "공격 기법(ATT&CK)"}
-UNITS = {"pods": "개", "nodes": "개"}
-# Section of `show pod` → (Korean name, lists whose rows are shown).
-SECTIONS = {"boundary": ("상태·수집 경계", ()), "tree": ("프로세스", ("processes",)), "tty": ("터미널 기록", ("tty_buffers",)),
-            "net": ("통신", ("relations", "sockets")), "chains": ("연결 근거", ("chains",)),
-            "secrets": ("비밀정보", ("secrets",)), "api": ("SA 토큰·API", ("secrets",)), "sessions": ("세션", ("sessions",)),
-            "drift": ("변조 흔적", ("drift_files",)), "control": ("제어 소켓", ("control.connections", "control.calls")),
-            "share-host": ("호스트 공유", ("share_host.tasks",)), "host-access": ("호스트 접근", ("host_access.accesses",)),
-            "gaps": ("미수집 경계", ("evidence_gaps",))}
-LIST_NAMES = {"processes": "프로세스", "relations": "통신 관계", "sockets": "소켓", "timewait_sockets": "TIME_WAIT 소켓",
-              "chains": "연결 근거", "secrets": "비밀정보", "sessions": "세션", "drift_files": "변조 흔적",
-              "vfs_residuals": "남은 파일", "carved_artifacts": "카빙 조각", "tty_buffers": "터미널 기록",
-              "syscall_buffers": "시스템 콜 버퍼", "runtime_objects": "런타임 객체", "control.connections": "제어 연결",
-              "control.calls": "제어 호출", "share_host.tasks": "호스트 공유 태스크", "host_access.accesses": "호스트 접근",
-              "evidence_gaps": "근거 공백", "slab_decay": "slab 잔존", "goroutines_total": "고루틴",
-              "code_units_total": "코드 단위", "connections": "제어 연결", "calls": "제어 호출", "pairs": "비교 쌍",
-              "tasks": "태스크", "accesses": "접근 기록"}
+          "processes": "프로세스", "code": "코드", "sockets": "소켓", "between": "통신 관계", "sessions": "세션",
+          "secrets": "비밀정보", "drift": "변조 흔적", "host-accesses": "호스트 접근", "indicators": "지표",
+          "activities": "행위", "timeline": "타임라인", "log": "커널 로그", "find": "전체 검색",
+          "anomalies": "코드 이상", "goroutines": "고루틴", "objects": "런타임 객체", "conntrack": "conntrack",
+          "buffers": "데이터 버퍼", "carved": "카빙 조각", "diagnostics": "진단", "inputs": "입력", "coverage": "수집 범위",
+          "flow": "호출 흐름"}
+UNITS = {"pods": "개", "nodes": "개", "code": "개"}
+# rr-agent section of the pod dossier → (Korean name, lists whose rows are shown).
+SECTIONS = {"tree": ("프로세스", ("processes",)), "net": ("통신", ("peer_relations", "sockets")),
+            "sessions": ("세션", ("sessions",)), "secrets": ("비밀정보", ("secrets",)),
+            "drift": ("변조 흔적", ("drift_files",)), "host-access": ("호스트 접근", ("host_accesses",)),
+            "activities": ("행위", ("activities",)), "diff": ("레플리카 차이", ("replica_differences",))}
+OVERVIEW_ROWS = ("processes", "peer_relations", "drift_files")  # the dossier overview numbers these
+LIST_NAMES = {"processes": "프로세스", "peer_relations": "통신 관계", "sockets": "소켓", "sessions": "세션",
+              "secrets": "비밀정보", "drift_files": "변조 흔적", "host_accesses": "호스트 접근", "activities": "행위",
+              "replica_differences": "레플리카 차이"}
 GROUP_NAMES = {"state": "상태", "drift_kind": "종류", "secret_kind": "종류", "protocol": "프로토콜",
-               "source_kind": "출처", "kind": "종류", "chain_kind": "종류", "confidence": "신뢰도",
-               "relation_kind": "종류", "flow_category": "흐름", "status": "판정", "technique": "기법"}
-# rrudrok's clock domains, said plainly: a boot-relative time is not a wall-clock time.
-CLOCKS = {"KERN_BOOT_NS": "부팅 후 경과 시간 기준, 실제 시각 아님", "CAPTURE_UTC": "UTC", "ANALYSIS_UTC": "분석한 시각(UTC)",
-          "UNKNOWN_TIME": "시각 미상", "UNSPECIFIED": "기준 미상"}
+               "source_kind": "출처", "kind": "종류", "relation_kind": "종류", "flow_category": "흐름",
+               "status": "상태", "lifecycle": "상태", "temporal_state": "시점", "entry_kind": "종류", "verb": "동사",
+               "indicator_kind": "종류", "source_table": "나온 곳", "access_kind": "종류", "severity": "심각도",
+               "diff_category": "종류", "dialect": "언어", "level": "수준", "entity_kind": "대상",
+               "anomaly_kind": "종류", "status_label": "상태", "stage": "단계"}
 SUMMARY_LINES = (  # (Korean label, digest count key) per line of the summary screen
-    (("노드", "nodes"), ("파드", "pods"), ("프로세스", "processes"), ("코어 덤프 프로세스", "core_processes"),
-     ("커널에서만 본 프로세스", "kernel_only_processes")),
-    (("소켓", "sockets"), ("통신 관계", "horizontal_relations"), ("연결 근거", "cross_layer_chains")),
-    (("비밀정보", "secrets"), ("세션 버퍼", "session_buffers"), ("Go HTTP 요청", "runtime_requests")),
-    (("변조 흔적", "drift_files"), ("카빙 조각", "carved_artifacts"), ("코드 단위", "code_units"),
-     ("런타임 객체", "runtime_objects")),
+    (("노드", "nodes"), ("파드", "pods"), ("파드 관측", "pod_observations"), ("프로세스", "processes")),
+    (("소켓", "sockets"), ("통신 관계", "peer_relations"), ("세션", "sessions"), ("conntrack", "conntrack")),
+    (("비밀정보", "secrets"), ("변조 흔적", "drift_files"), ("호스트 접근", "host_accesses"), ("지표", "indicators")),
+    (("행위", "activities"), ("코드(함수)", "code_units"), ("고루틴", "goroutines"), ("런타임 객체", "runtime_objects"),
+     ("카빙 조각", "carved_artifacts"), ("데이터 버퍼", "data_buffers")),
 )
-# Rows of dict-shaped results that are not a pod dossier.
-DICT_ROWS = {"between": ("relations",), "control-sockets": ("connections", "calls"), "diff": ("pairs",),
-             "share-host": ("tasks", "accesses", "sharing.tasks", "access.accesses")}
+VERBS = {"spawn": "프로세스 생성", "execute": "실행", "load": "로드", "open": "열기", "read": "읽기", "write": "쓰기",
+         "listen": "대기", "connect": "접속", "accept": "접속 받음", "send": "보냄", "receive": "받음", "attach": "붙음",
+         "trace": "추적", "change_identity": "신원 변경", "enter": "네임스페이스 진입", "modify": "수정", "delete": "삭제"}
+STATES = {"in_progress": "수집 순간 진행 중", "retained": "남아 있음", "residual": "잔존"}
 NOTE = "※ 관측값입니다. 실행·성공·인과관계를 따로 입증하지 않습니다."
 
 _CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -114,52 +112,74 @@ def line(view: str, row, kind: str | None = None) -> str:
         return _join(pod_label(row) or f"(이름 없음) {v(row.get('pod_uid'), 13)}", v(row.get("state"), 30),
                      f"Pod 덤프 {row['target_dump_count']}" if type(row.get("target_dump_count")) is int and row["target_dump_count"] > 0 else None,
                      f"살아 있는 프로세스 {row['live_proc_count']}" if type(row.get("live_proc_count")) is int and row["live_proc_count"] > 0 else None,
-                     v(row.get("pod_ip"), 40))
+                     v(row.get("pod_ip"), 40), f"노드 {v(row.get('node_name'), 40)}" if v(row.get("node_name"), 40) else None)
     if key in ("drift", "drift_files"):
-        return _join(v(row.get("drift_kind"), 30), _join(v(row.get("comm"), 24), _pid(row.get("host_pid")), sep=" "),
-                     v(row.get("path"), 70), pod_label(row))
+        size = row.get("recovered_bytes") if type(row.get("recovered_bytes")) is int else row.get("size_bytes")
+        return _join(v(row.get("drift_kind"), 30), v(row.get("path"), 70), _pid(row.get("host_pid")),
+                     "삭제됨" if row.get("unlinked") is True else None,
+                     f"{size}바이트" if type(size) is int and size > 0 else None, pod_label(row))
     if key == "secrets":
         origin = pod_label(row, "origin_") or v(row.get("origin_pod_name"), 60)
-        return _join(v(row.get("secret_kind"), 30), f"출처 {origin}" if origin else None, v(row.get("origin_source"), 30),
+        spread = [t for t, k in (("여러 파드", "cross_pod_spread"), ("여러 노드", "cross_node_spread"),
+                                 ("가진 곳이 출처와 다름", "holder_mismatch")) if row.get(k) is True]
+        return _join(v(row.get("secret_kind"), 30), v(row.get("jwt_service_account"), 50),
+                     f"출처 {origin}" if origin else None,
                      f"목격 {row['sighting_count']}회" if type(row.get("sighting_count")) is int else None,
-                     "여러 파드에서 보임" if row.get("cross_pod_spread") is True else None)
-    if key in ("sessions", "requests"):
-        return _join(_join(v(row.get("protocol"), 16), v(row.get("method_or_status"), 16), v(row.get("path_or_uri"), 50), sep=" "),
-                     _join(v(row.get("local_endpoint"), 40), v(row.get("remote_endpoint"), 40), sep=" → "),
-                     _join(v(row.get("comm"), 24), _pid(row.get("host_pid")), sep=" "), pod_label(row))
+                     ", ".join(spread) or None)
+    if key == "sessions":
+        what = _join(v(row.get("protocol"), 16), v(row.get("method"), 10), v(row.get("host_header"), 40),
+                     v(row.get("path_or_uri"), 50), v(row.get("status_code"), 6), v(row.get("tls_sni"), 40), sep=" ")
+        return _join(what, _join(v(row.get("local_endpoint"), 40), v(row.get("remote_endpoint"), 40), sep=" → "),
+                     _join(v(row.get("comm"), 24), _pid(row.get("host_pid")), sep=" "), pod_label(row),
+                     "복호화됨" if row.get("decrypted") is True else None)
     if key == "timeline":
-        return _join(v(row.get("timestamp_display"), 32), v(row.get("kind"), 20), v(row.get("summary"), 90))
-    if key == "chains":
-        src = _join(_endpoint(row, "src_"), v(row.get("src_comm"), 20), sep="/")
-        dst = _join(_endpoint(row, "dst_"), v(row.get("dst_comm"), 20), sep="/")
-        return _join(v(row.get("chain_kind"), 30), _join(src, dst, sep=" → "), v(row.get("confidence"), 12))
-    if key == "relations":
+        when = v(row.get("timestamp_utc"), 32) or (f"순서 {row['order_ns']}" if type(row.get("order_ns")) is int else None)
+        return _join(when, STATES.get(str(row.get("temporal_state")), v(row.get("temporal_state"), 20)),
+                     v(row.get("summary"), 100) or _join(v(row.get("subject_label"), 40), VERBS.get(str(row.get("verb")), v(row.get("verb"), 20)),
+                                                         v(row.get("object_label"), 50), sep=" "))
+    if key == "activities":
+        return _join(_join(v(row.get("subject_label"), 40), "→", VERBS.get(str(row.get("verb")), v(row.get("verb"), 20)),
+                           v(row.get("object_label"), 60), sep=" "),
+                     STATES.get(str(row.get("temporal_state")), v(row.get("temporal_state"), 20)), v(row.get("certainty"), 12))
+    if key in ("between", "peer_relations"):
         return _join(v(row.get("relation_kind"), 30), _join(_endpoint(row, "src_"), _endpoint(row, "dst_"), sep=" → "),
-                     v(row.get("service_vip"), 40) and f"VIP {v(row.get('service_vip'), 40)}", v(row.get("confidence"), 12))
+                     v(row.get("protocol"), 10), v(row.get("service_vip"), 40) and f"VIP {v(row.get('service_vip'), 40)}",
+                     v(row.get("tier"), 24))
     if key == "sockets":
         src = _join(v(row.get("src_ip"), 40), v(row.get("src_port"), 6), sep=":")
         dst = _join(v(row.get("dst_ip"), 40), v(row.get("dst_port"), 6), sep=":")
+        owners = [o for o in row.get("owners") or [] if isinstance(o, dict)]
+        owner = ", ".join(_join(v(o.get("comm"), 20), _pid(o.get("host_pid") if "host_pid" in o else o.get("pid")), sep=" ")
+                          for o in owners[:2])
         return _join(v(row.get("protocol"), 10), _join(src, dst, sep=" → ") or v(row.get("unix_path"), 60), v(row.get("state"), 16),
-                     "pid " + ",".join(str(p) for p in row["owner_pids"][:3]) if isinstance(row.get("owner_pids"), list) and row["owner_pids"] else None)
+                     owner or None)
     if key == "processes":
         proc = row.get("process") if isinstance(row.get("process"), dict) else row
-        return _join(_join(_pid(proc.get("host_pid")), v(proc.get("comm"), 24), sep=" "), v(row.get("exe_path"), 70),
-                     f"부모 pid {proc['ppid']}" if type(proc.get("ppid")) is int else None, v(proc.get("match_status"), 20))
-    if key == "attack":
-        return _join(v(technique_label(row), 70), v(row.get("status"), 24), pod_label(row) or v(row.get("node"), 40),
-                     v(row.get("behavior"), 70),
-                     f"근거 {len(row['evidence_ids'])}건" if isinstance(row.get("evidence_ids"), list) else None)
+        return _join(_join(_pid(proc.get("host_pid")), v(proc.get("comm"), 24), sep=" "), v(proc.get("exe_path"), 70),
+                     f"부모 pid {proc['ppid']}" if type(proc.get("ppid")) is int else None,
+                     ", ".join(process_flags(proc)) or None, v(proc.get("lifecycle"), 16))
+    if key in ("host-accesses", "host_accesses"):
+        return _join(v(row.get("access_kind"), 24), v(row.get("severity"), 10),
+                     v(row.get("host_path"), 60) or v(row.get("resource_path"), 60) or v(row.get("devname"), 30),
+                     _pid(row.get("host_pid")), pod_label(row))
+    if key == "indicators":
+        return _join(v(row.get("indicator_kind"), 10), v(row.get("indicator_value"), 70), v(row.get("source_table"), 20),
+                     v(row.get("file_path"), 50), _pid(row.get("host_pid")))
+    if key in ("diff", "replica_differences"):
+        return _join(v(row.get("severity"), 10), v(row.get("diff_category"), 20), v(row.get("summary"), 90),
+                     v(row.get("workload_stem"), 40))
+    if key == "code":
+        return _join(v(row.get("name"), 70), _join(v(row.get("comm"), 24), _pid(row.get("host_pid")), sep=" "),
+                     v(row.get("dialect"), 8), v(row.get("start_addr"), 20), v(row.get("status"), 16), pod_label(row))
+    if key == "log":
+        return _join(f"[{row['level']}]" if type(row.get("level")) is int else None, v(row.get("message"), 110))
+    if key == "find":
+        return _join(v(row.get("entity_kind"), 20), v(row.get("label"), 60), v(row.get("matched"), 60),
+                     f"({v(row.get('match_field'), 20)})" if v(row.get("match_field"), 20) else None)
     if key == "nodes":
-        return _join(v(row.get("node_name"), 50), f"파드 {row.get('pod_count')}" if type(row.get("pod_count")) is int else None,
-                     f"프로세스 {row.get('process_count')}" if type(row.get("process_count")) is int else None,
-                     f"PodDump {row.get('poddump_count')}" if type(row.get("poddump_count")) is int else None,
-                     v(row.get("isolation_status"), 20))
-    if key == "evidence_gaps":
-        return _join(v(row.get("severity"), 10), v(row.get("code"), 40), v(row.get("message"), 90))
-    if key == "pairs":
-        base, target = row.get("baseline") or {}, row.get("target") or {}
-        return _join(v(row.get("workload_stem"), 40), _join(pod_label(base), pod_label(target), sep=" ↔ "),
-                     f"차이 {row['total_differences']}개" if type(row.get("total_differences")) is int else None)
+        return _join(v(row.get("node_name"), 50), v(row.get("kernel_release"), 40), v(row.get("capture_policy"), 24),
+                     f"파드 {row.get('pod_count')}" if type(row.get("pod_count")) is int else None,
+                     f"프로세스 {row.get('process_count')}" if type(row.get("process_count")) is int else None)
     # Anything else: the first few short scalar fields as key=value.
     parts = []
     for name, value in row.items():
@@ -180,11 +200,10 @@ def display_rows(envelope: dict) -> list[tuple[str, dict]]:
         return [(view, row) for row in data if isinstance(row, dict)][:ROWS]
     if not isinstance(data, dict) or "partial_json_preview" in data:
         return []
-    if view == "pod":
-        section = ((envelope.get("digest") or {}).get("section") or (envelope.get("selector") or {}).get("section") or "")
-        keys = [k for s in str(section).split(",") if s in SECTIONS for k in SECTIONS[s][1]]
-    else:
-        keys = list(DICT_ROWS.get(view, ()))
+    if view != "pod":
+        return []
+    section = ((envelope.get("digest") or {}).get("section") or (envelope.get("selector") or {}).get("section") or "")
+    keys = [k for s in str(section).split(",") if s in SECTIONS for k in SECTIONS[s][1]] or list(OVERVIEW_ROWS)
     rows = []
     for key in keys:
         value = _get(data, key)
@@ -196,12 +215,11 @@ def display_rows(envelope: dict) -> list[tuple[str, dict]]:
 
 
 def row_target(view: str, kind: str, row: dict) -> dict:
-    """What a numbered row points at, for #n: its pod (by UID when known)."""
-    if kind == "relations":
-        # The other side of a pod's relation; a pod list row is the pod itself.
-        prefix = "dst_"
-    elif kind == "chains":
-        prefix = "dst_" if row.get("dst_pod_uid") else "src_"
+    """What a numbered row points at, for #n: its pod (by UID when known), and
+    for a function row the function itself (cells/query_fixed.py)."""
+    if kind in ("between", "peer_relations"):
+        # The other side of a relation; a pod list row is the pod itself.
+        prefix = "dst_" if row.get("dst_pod_uid") or row.get("dst_pod_name") else "src_"
     elif kind == "secrets" or view == "secrets":
         prefix = "origin_"
     else:
@@ -213,11 +231,15 @@ def row_target(view: str, kind: str, row: dict) -> dict:
         target["pod"] = label
     if uid:
         target["pod_uid"] = uid
+    if (kind or view) == "code" and isinstance(row.get("unit_id"), str):
+        target["code_unit"] = row["unit_id"][:200]
+        if type(row.get("host_pid")) is int:
+            target["pid"] = row["host_pid"]
     return target
 
 
 # ---- digest lines ------------------------------------------------------------------
-COUNT_NAMES = {"pods": "파드", "nodes": "노드", "timeline": "타임라인 이벤트", "control-sockets": "제어 소켓 연결"}
+COUNT_NAMES = {"pods": "파드", "nodes": "노드", "timeline": "타임라인 항목", "code": "함수", "find": "검색 결과"}
 
 
 def _count_line(view, table) -> str:
@@ -225,20 +247,6 @@ def _count_line(view, table) -> str:
     unit = UNITS.get(view, "건")
     name = COUNT_NAMES.get(view, TITLES.get(view, "결과"))
     return f"{name} {total}{unit}" if type(total) is int else name
-
-
-def _engine(item) -> str | None:
-    """kernel(partial, 오류 3·경고 1) from one engines_not_ok entry (older digests: a name)."""
-    if not isinstance(item, dict):
-        return v(item, 40)
-    detail = [v(item.get("status"), 20)]
-    if type(item.get("error_count")) is int:
-        detail.append(f"오류 {item['error_count']}")
-    if type(item.get("warning_count")) is int:
-        detail.append(f"경고 {item['warning_count']}")
-    name = v(item.get("name"), 40)
-    detail = ", ".join(d for d in detail if d)
-    return f"{name}({detail})" if name and detail else name
 
 
 SAME_NAMES = 3  # same-name pods listed by name; the rest are counted
@@ -256,55 +264,59 @@ def digest_lines(view: str, table: dict) -> list[str]:
             parts = [f"{label} {counts[key]}" for label, key in group if type(counts.get(key)) is int]
             if parts:
                 lines.append(" · ".join(parts))
-        engines = _top("분석 엔진 상태", table.get("engines"))
-        if engines:
-            lines.append(engines)
-        trouble = [_engine(e) for e in table.get("engines_not_ok") or []]
-        trouble = [t for t in trouble if t]
-        if trouble:
-            reason = "완료되지 않은 엔진이 있어 일부 결과만 있습니다" if str(status).lower() == "partial" else "완료가 아닌 엔진"
-            lines.append(f"{reason}: " + ", ".join(trouble))
-        for window in table.get("capture") or []:
-            if isinstance(window, dict):
-                clock = CLOCKS.get(str(window.get("clock") or ""), v(window.get("clock"), 30))
-                lines.append(f"수집 시간: {v(window.get('node'), 40) or '-'} {v(window.get('started'), 30) or '?'} ~ "
-                             f"{v(window.get('finished'), 30) or '?'}" + (f" ({clock})" if clock else ""))
+        diagnostics = table.get("diagnostics")
+        if isinstance(diagnostics, dict) and diagnostics:
+            names = {"error": "오류", "warning": "경고", "info": "정보"}
+            lines.append("분석 진단: " + " · ".join(f"{names.get(k, v(k, 20))} {n}" for k, n in diagnostics.items()))
+        if str(status).lower() == "partial":
+            lines.append("일부 결과만 있습니다: 분석 중 끝나지 않은 단계가 있습니다(진단 화면에서 확인).")
+        for node in table.get("capture") or []:
+            if isinstance(node, dict):
+                when = (f" · 수집 {v(node.get('started'), 30) or '?'} ~ {v(node.get('finished'), 30) or '?'}"
+                        if node.get("started") or node.get("finished") else "")
+                lines.append(_join(f"노드 {v(node.get('node'), 40) or '-'}", v(node.get("kernel"), 40),
+                                   f"수집 정책 {v(node.get('policy'), 30)}" if v(node.get("policy"), 30) else None,
+                                   f"파드 {node['pods']}" if type(node.get("pods")) is int else None,
+                                   f"프로세스 {node['processes']}" if type(node.get("processes")) is int else None) + when)
         return lines
     if view == "pod":
         pod = table.get("pod") or {}
         lines.append(_join(f"파드 {v(pod.get('label'), 120) or '(이름 없음)'}", v(pod.get("state"), 30),
                            f"Pod 덤프 {pod['dumps']}" if type(pod.get("dumps")) is int else None,
-                           f"노드 {v(pod.get('node'), 40)}" if v(pod.get("node"), 40) else None))
+                           f"노드 {v(pod.get('node'), 40)}" if v(pod.get("node"), 40) else None,
+                           f"IP {v(pod.get('ip'), 40)}" if v(pod.get("ip"), 40) else None))
         section = table.get("section")
         lists = table.get("lists") or {}
         names = " · ".join(f"{LIST_NAMES.get(k, k)} {n}" for k, n in lists.items() if type(n) is int)
         if section:
             label = ", ".join(SECTIONS.get(s, (s,))[0] for s in section.split(","))
-            lines.append(f"[{label}] " + (names or "항목 없음"))
+            lines.append(f"[{label}] 이 파드 전체: " + (names or "항목 없음"))
         else:
             lines.append("[전체 개요] " + (names or "항목 없음"))
-        for text in (_top("통신 상대", table.get("peers")), _top("소켓 프로토콜", table.get("socket_protocols")),
-                     _top("프로세스 이름", table.get("comms")), _top("변조 종류", table.get("drift_kinds"))):
+        flagged = [f"pid {f.get('pid')} {v(f.get('comm'), 30) or '?'}({', '.join(f.get('flags') or [])})"
+                   for f in table.get("flagged") or [] if isinstance(f, dict)]
+        if flagged:
+            lines.append("눈에 띄는 프로세스: " + ", ".join(flagged))
+        for text in (_top("통신 상대", table.get("peers")), _top("프로세스 이름", table.get("comms")),
+                     _top("변조 종류", table.get("drift_files_kinds")), _top("행위 동사", table.get("activities_kinds")),
+                     _top("비밀정보 종류", table.get("secrets_kinds")), _top("세션 프로토콜", table.get("sessions_kinds")),
+                     _top("호스트 접근 종류", table.get("host_accesses_kinds"))):
             if text:
                 lines.append(text)
-        boundary = table.get("boundary") or {}
-        if boundary.get("capture_window_start") or boundary.get("capture_window_end"):
-            lines.append(f"수집 시간창: {v(boundary.get('capture_window_start'), 30) or '?'} ~ {v(boundary.get('capture_window_end'), 30) or '?'}")
         if not section:
-            lines.append("자세히 보려면 통신·프로세스·변조 흔적·세션·비밀정보 중 하나를 골라 물어봐 주세요.")
+            lines.append("자세히 보려면 통신·프로세스·변조 흔적·세션·비밀정보·행위 중 하나를 골라 물어봐 주세요.")
         return lines
     if view == "nodes":
         parts = [f"노드 {table['total']}개"] if type(table.get("total")) is int else []
-        parts += [f"{label} 합계 {table[key]}" for key, label in (("pods", "파드"), ("processes", "프로세스"), ("poddumps", "PodDump"))
+        parts += [f"{label} 합계 {table[key]}" for key, label in (("pods", "파드"), ("processes", "프로세스"),
+                                                               ("inputs", "입력"), ("activities", "행위"))
                   if type(table.get(key)) is int]
         return [" · ".join(parts)] if parts else []
-    if view == "diff":
-        parts = [f"비교 쌍 {table['total']}개"] if type(table.get("total")) is int else []
-        if type(table.get("differences")) is int:
-            parts.append(f"차이 합계 {table['differences']}")
-        if type(table.get("unmatched_groups")) is int:
-            parts.append(f"짝 없는 그룹 {table['unmatched_groups']}")
-        return [" · ".join(parts)] if parts else []
+    if view == "code" and "function" in table:
+        return [_join(f"함수 {v(table.get('function'), 100)}", v(table.get("dialect"), 10),
+                      _join(v(table.get("process"), 30), _pid(table.get("pid")), sep=" "), v(table.get("pod"), 80),
+                      f"명령어 {table['instructions']}개" if type(table.get("instructions")) is int else None,
+                      v(table.get("status"), 20))]
     if "total" in table:
         lines.append(_count_line(view, table))
         whole = table.get("unfiltered_total")
@@ -316,18 +328,32 @@ def digest_lines(view: str, table: dict) -> list[str]:
         for key, label in (("with_dumps", "Pod 덤프 있는 파드"), ("live", "살아 있는 프로세스가 있는 파드"), ("unnamed", "이름 없는 파드")):
             if type(table.get(key)) is int:
                 extra.append(f"{label} {table[key]}")
-    if view == "drift":
-        for key, label in (("executable", "실행 파일"), ("unlinked", "삭제된 채 남은 파일")):
-            if type(table.get(key)) is int:
-                extra.append(f"{label} {table[key]}")
-    if view == "secrets" and type(table.get("cross_pod")) is int:
-        extra.append(f"여러 파드에서 보인 것 {table['cross_pod']}")
-    if view == "between":
-        for key, label in (("no_cross_link_nodes", "연결 없는 노드"), ("no_cross_link_pods", "연결 없는 파드"), ("hidden_infra", "숨긴 인프라 연결")):
+    if view == "drift" and type(table.get("unlinked")) is int:
+        extra.append(f"삭제된 채 남은 파일 {table['unlinked']}")
+    if view == "secrets":
+        for key, label in (("cross_pod", "여러 파드에서 보인 것"), ("holder_mismatch", "가진 곳이 출처와 다른 것")):
             if type(table.get(key)) is int:
                 extra.append(f"{label} {table[key]}")
     if extra and table.get("total") != 0:
         lines.append(" · ".join(extra))
+    flagged = [f"pid {f.get('pid')} {v(f.get('comm'), 30) or '?'}({', '.join(f.get('flags') or [])})"
+               for f in table.get("flagged") or [] if isinstance(f, dict)]
+    if flagged:
+        rest = (table.get("flagged_total") or len(flagged)) - len(flagged)
+        lines.append("눈에 띄는 프로세스: " + ", ".join(flagged) + (f" 외 {rest}개" if rest > 0 else ""))
+    if view == "code":
+        if type(table.get("same_name")) is int:
+            lines.append(f"같은 이름 함수({v(table.get('query'), 80)})가 {table['same_name']}곳에 있습니다. "
+                         "프로세스 이름을 넣어(예: 프로세스명의 함수명) 다시 묻거나 번호로 골라 주세요(예: 2번 코드 보여 줘).")
+        elif table.get("process_functions") is True:
+            lines.append(f"'{v(table.get('query'), 60)}'라는 함수는 없어서 그 이름의 프로세스가 가진 함수를 보여 줍니다. "
+                         "번호로 골라 코드를 볼 수 있습니다(예: 1번 코드 보여 줘).")
+        processes = _top("프로세스별", table.get("processes"))
+        if processes:
+            lines.append(processes)
+    subjects = _top("주체", table.get("subjects"))
+    if subjects:
+        lines.append(subjects)
     by_pod = _top("파드별", table.get("by_pod"))
     if by_pod:
         lines.append(by_pod)
@@ -365,6 +391,48 @@ def _depths(rows) -> dict:
     return depth
 
 
+# ---- one function's code -------------------------------------------------------------
+def code_text(text) -> str:
+    """One pseudocode line: masked like every value, indentation kept."""
+    text = safe_evidence(redact(str(text))).expandtabs(4)
+    return _CTRL.sub(" ", text).rstrip()
+
+
+def code_lines(data: dict) -> list[str]:
+    """Pseudocode as a block (style.py colors lines that start with CODE_PREFIX),
+    then what the function calls, its strings and who calls it."""
+    unit = data.get("unit") if isinstance(data.get("unit"), dict) else {}
+    out = []
+    where = _join(_join(v(unit.get("start_addr"), 20), v(unit.get("end_addr"), 20), sep="–"),
+                  f"원본 {v(unit.get('source_file'), 90)}:{unit.get('source_line')}" if v(unit.get("source_file"), 90) else None,
+                  f"모듈 {v(unit.get('module_path'), 60)}" if v(unit.get("module_path"), 60) else None)
+    if where:
+        out.append("위치: " + where)
+    code = [line for line in data.get("pseudocode") or [] if isinstance(line, str)]
+    total = data.get("pseudocode_lines") if type(data.get("pseudocode_lines")) is int else len(code)
+    mode = {"structured": "구조화", "linear": "선형"}.get(str(data.get("mode")), v(data.get("mode"), 20))
+    out.append(f"의사코드 {total}줄" + (f" 중 앞 {len(code)}줄" if len(code) < total else "") + (f" ({mode})" if mode else ""))
+    out.extend(CODE_PREFIX + code_text(line) for line in code)
+    if not code:
+        out.append("이 함수는 의사코드를 만들지 못했습니다(복원 상태를 확인).")
+    calls = [c for c in data.get("calls") or [] if isinstance(c, dict)]
+    if calls:
+        count = data.get("call_count") if type(data.get("call_count")) is int else len(calls)
+        out.append(f"호출하는 함수 {count}개: " + " · ".join(
+            f"{v(c.get('name'), 60)}" + (f" ×{c['count']}" if type(c.get("count")) is int and c["count"] > 1 else "")
+            for c in calls[:10]))
+    literals = [x for x in data.get("literals") or [] if isinstance(x, str)]
+    if literals:
+        count = data.get("literal_count") if type(data.get("literal_count")) is int else len(literals)
+        out.append(f"문자열 {count}개: " + " · ".join(f'"{v(x, 50)}"' for x in literals[:8]))
+    callers = [x for x in data.get("callers") or [] if isinstance(x, str)]
+    if callers:
+        out.append("이 함수를 부르는 곳: " + " · ".join(v(x, 60) for x in callers[:6]))
+    for issue in (data.get("issues") or [])[:2]:
+        out.append(f"복원 메모: {v(issue, 120)}")
+    return out
+
+
 # ---- the screen --------------------------------------------------------------------
 def render_screen(envelope: dict, start: int = 1) -> tuple[str, int]:
     """(text, number of numbered rows). Rows are numbered from start."""
@@ -381,6 +449,9 @@ def render_screen(envelope: dict, start: int = 1) -> tuple[str, int]:
         title += f" · 파드 {v(pod_scope, 120)}만"
     lines = [f"■ {title} [{envelope.get('id')}]"]
     lines.extend(digest_lines(view, table))
+    data = envelope.get("data")
+    if view == "code" and isinstance(data, dict) and isinstance(data.get("pseudocode"), list):
+        lines.extend(code_lines(data))
     rows = display_rows(envelope)
     depth = _depths(rows)
     for number, (kind, row) in enumerate(rows, start):

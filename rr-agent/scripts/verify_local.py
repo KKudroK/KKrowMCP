@@ -15,7 +15,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from mcp_server.service import Service
 from agent import InvestigationAgent
 
-VIEWS="summary nodes pods diff between chains sessions drift secrets timeline processes net objects code".split()
+VIEWS="summary nodes pods diff processes code sockets between sessions secrets drift host-accesses indicators activities timeline log".split()
 
 
 def main():

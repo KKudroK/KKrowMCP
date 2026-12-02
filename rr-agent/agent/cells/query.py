@@ -26,8 +26,10 @@ Korean prompt, and a choice called 분석 drew every answer to it (11-28 EC2).
 from __future__ import annotations
 
 import json
+import re
 
-from ..manual import (KIND_WORDS, KINDS, MAX_SCREENS, NEEDS, POD_SECTIONS, QUERY_VIEWS, RELATED_QUERIES, VIEW_WORDS,
+from ..manual import (KIND_WORDS, KINDS, MAX_SCREENS, NEEDS, POD_SECTIONS, QUERY_VIEWS, RELATED_QUERIES, REMOVED_SCREENS,
+                      VIEW_WORDS,
                       VIEWS)
 from ..router import NO_VIEW, ModelError, RouteDecision
 
@@ -89,8 +91,20 @@ def parse_plan(raw: str) -> dict:
     return plan
 
 
+def _word_in(word: str, text: str) -> bool:
+    """A Korean word anywhere; an English word only where a word starts
+    ("masquerad" in "masquerading", "connect" not in "disconnect")."""
+    if word.isascii():
+        return re.search(rf"(?<![a-z0-9_]){re.escape(word)}", text) is not None
+    return word in text
+
+
 def _names(text: str, kind: str) -> bool:
-    return any(word in text for word in (kind.lower(), *KIND_WORDS.get(kind, ())))
+    """The question names this kind: one of its words, or its own name as a
+    whole word ("http" is not in "httpd"; names of one or two letters only by word)."""
+    if any(_word_in(word, text) for word in KIND_WORDS.get(kind, ())):
+        return True
+    return len(kind) > 2 and re.search(rf"(?<![a-z0-9_]){re.escape(kind.lower())}(?![a-z0-9_])", text) is not None
 
 
 def _query_named(query: str, text: str) -> bool:
@@ -99,8 +113,29 @@ def _query_named(query: str, text: str) -> bool:
     return query in text or any(len(word) >= 3 and word in text for word in query.replace("/", " ").split())
 
 
+# A function as rrudrok names it: main.main, net/http.(*Server).Serve,
+# runtime.gcenable.gowrap1, a C symbol with an underscore, or an address.
+_W = "A-Za-z0-9_"
+_DOTTED = re.compile(rf"(?<![{_W}./*()])((?:[A-Za-z_][{_W}-]*/)*[A-Za-z_][{_W}]*(?:\.(?:\(\*?[{_W}]+\)|[{_W}]+))+"
+                     rf"|0x[0-9a-fA-F]{{4,}})(?![{_W}./*()])")
+_SYMBOL = re.compile(rf"(?<![{_W}./])([A-Za-z][{_W}]*_[{_W}]+)(?![{_W}./])")
+_NOT_FUNCTION = re.compile(r"\.(?:so(?:\.\d+)*|preload|json|db|txt|log|py|sh|conf|yaml|yml)$", re.I)
+
+
+def function_name(question: str) -> str | None:
+    """The one function name or address in a code question, else None.
+    Dotted names and addresses first; a bare C symbol (with _) only when there
+    is none, since process names (stratum_miner) look the same."""
+    for pattern in (_DOTTED, _SYMBOL):
+        names = list(dict.fromkeys(m for m in pattern.findall(question or "") if not _NOT_FUNCTION.search(m)))
+        if names:
+            return names[0] if len(names) == 1 else None
+    return None
+
+
 # A pod section that already shows what a screen title names (pod-focused questions).
-_SECTION_FOR = {"chains": "chains", "drift": "drift", "sessions": "sessions", "secrets": "secrets", "between": "net"}
+_SECTION_FOR = {"drift": "drift", "sessions": "sessions", "secrets": "secrets", "between": "net", "processes": "tree",
+               "activities": "activities", "host-accesses": "host-access", "diff": "diff"}
 
 
 def ground(plan: dict, question: str) -> dict:
@@ -111,7 +146,8 @@ def ground(plan: dict, question: str) -> dict:
     "변조 흔적 전체 보여 줘"), fills in a kind the question names in its own
     words when the model left it out ("httpd로 이름을 바꾼" → identity_mismatch),
     and adds the screen whose title the question names when the model chose
-    another ("연결 근거" → chains, not between). 12-01 RS04 run."""
+    another ("세션" → sessions, not between). 12-01 RS04 run; screens rrudrok
+    27204e2 removed (ATT&CK, chains) go to the nearest one, said on the screen."""
     text = (question or "").lower()
     changes = []
     screens = []
@@ -125,6 +161,9 @@ def ground(plan: dict, question: str) -> dict:
         if query and not _query_named(query, text):
             screen.pop("query")
             changes.append(f"질문에 없는 검색어({query})는 빼고 조회")
+        if screen["view"] == "code" and "query" not in screen and (name := function_name(question)):
+            screen["query"] = name
+            changes.append(f"질문의 함수 이름으로 검색어 지정(query={name})")
         if screen["view"] in KINDS and "kind" not in screen:
             named = [k for k in KINDS[screen["view"]] if _names(text, k)]
             if len(named) == 1:
@@ -152,6 +191,8 @@ def ground(plan: dict, question: str) -> dict:
                       for s in screens)
         if not covered:
             new = {"view": wanted}
+            if wanted == "code" and (name := function_name(question)):
+                new["query"] = name
             named = [k for k in KINDS.get(wanted, ()) if _names(text, k)]
             if len(named) == 1:
                 new["kind"] = named[0]
@@ -161,6 +202,11 @@ def ground(plan: dict, question: str) -> dict:
             else:
                 changes.append(f"질문이 말한 화면 추가({wanted})")
                 screens = [new, *screens][:MAX_SCREENS]
+    # A screen rrudrok no longer has: the nearest one, said on the screen.
+    for words, view, why in REMOVED_SCREENS:
+        if any(_word_in(word, text) for word in words) and not any(s["view"] == view for s in screens):
+            screens = [{"view": view}] if len(screens) == 1 else [{"view": view}, *screens][:MAX_SCREENS]
+            changes.append(why)
     # A search for what rrudrok keeps under another name, next to the question's own words.
     for view, query, why, words in RELATED_QUERIES:
         new = {"view": view, "query": query}

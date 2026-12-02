@@ -9,9 +9,14 @@ from mcp_server import rrudrok_cli
 class ManualTests(unittest.TestCase):
     def test_screens_and_selectors_exist_in_the_rrudrok_wrapper(self):
         self.assertTrue(set(manual.VIEWS) <= rrudrok_cli.VIEWS)
-        self.assertTrue(set(manual.KINDS) <= rrudrok_cli.KINDS)
-        self.assertTrue(set(manual.QUERY_VIEWS) <= rrudrok_cli.QUERIES)
-        self.assertTrue(set(manual.POD_SECTIONS) <= rrudrok_cli.SECTIONS)
+        for view in manual.KINDS:
+            self.assertIn("kind", rrudrok_cli.COMMANDS[view], view)
+        for view in manual.QUERY_VIEWS:
+            self.assertIn("query", rrudrok_cli.COMMANDS[view], view)
+        from mcp_server.digest import POD_LISTS
+        self.assertEqual(set(manual.POD_SECTIONS), set(POD_LISTS))
+        for view in manual.POD_VIEWS:
+            self.assertIn("pod", rrudrok_cli.GLOBAL_FILTERS[view], view)
 
     def test_every_screen_and_kind_is_described(self):
         for view in manual.VIEWS:
