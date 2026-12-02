@@ -415,12 +415,13 @@ class Service:
             if len(chosen)==1 and note is None:
                 unit=chosen[0]
         if unit is None:
+            if note!="process" and len(exact)>1:
+                rows=exact  # counted and listed: the candidates, not every match of the word
             table={**summarize("code",rows,selector),"query":query}
             if note=="process":
                 table["process_functions"]=True
             elif len(exact)>1:
                 table["same_name"]=len(exact)
-                rows=exact
             evidence=shape(run_id,"code",page("code",rows,offset,limit),self.config.limits.result_bytes,self.roots,
                            selector=selector,summary=table,raw=rows)
             self.audit.save_evidence(evidence)
@@ -592,7 +593,11 @@ class Service:
         return {"status":"ok","quarantined":len(plan["files"]),"recovery_id":trash.name}
 
     # Views that carry endpoints, URIs and file hashes. Secrets are never scanned.
-    IOC_VIEWS=("indicators","sessions","between","drift")
+    # rrudrok 27204e2 keeps its own indicators (IP, domain, URL, SHA-256 of
+    # dropped files); the whole drift list is not scanned: its 442 host config
+    # files made 59 "public hashes" on RS01 (12-02). Drift rows on a screen
+    # the analyst opened still count (stored evidence).
+    IOC_VIEWS=("indicators","sessions","between")
 
     def extract_iocs(self,run_id):
         """Public indicators of the whole run, not only of screens already viewed.

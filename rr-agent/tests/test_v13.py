@@ -152,6 +152,7 @@ class CodeServiceTests(unittest.TestCase):
     def test_same_name_in_several_processes_lists_them(self):
         env = self.get(query="main.main")
         self.assertEqual(env["digest"]["same_name"], 2)
+        self.assertEqual(env["digest"]["total"], 2)  # not main.mainLoop
         self.assertEqual([r["comm"] for r in env["data"]], ["stratum_pool", "stratum_miner"])
 
     def test_one_function_shows_its_code(self):

@@ -113,6 +113,12 @@ def _query_named(query: str, text: str) -> bool:
     return query in text or any(len(word) >= 3 and word in text for word in query.replace("/", " ").split())
 
 
+# Lists that cannot show a kind of drift or activity: a question that names
+# one replaces them. Other screens stay and the named screen is added
+# ("bioset으로 위장한 프로세스": processes shows the spoofed name, drift the
+# identity_mismatch rows; 12-02 RS01 v13).
+_OVERVIEWS = ("summary", "nodes", "pods", "diff", "timeline", "log")
+
 # A function as rrudrok names it: main.main, net/http.(*Server).Serve,
 # runtime.gcenable.gowrap1, a C symbol with an underscore, or an address.
 _W = "A-Za-z0-9_"
@@ -178,12 +184,12 @@ def ground(plan: dict, question: str) -> dict:
         view, kind = named_kinds[0]
         if not any(s["view"] == view for s in screens):
             new = {"view": view, "kind": kind}
-            if len(screens) == 1:
+            if len(screens) == 1 and screens[0]["view"] in _OVERVIEWS:
                 changes.append(f"질문이 말한 종류를 보여 주는 화면으로 바꿈({screens[0]['view']} → {view}, kind={kind})")
                 screens = [new]
             else:
                 changes.append(f"질문이 말한 종류의 화면 추가({view}, kind={kind})")
-                screens = [new, *screens][:MAX_SCREENS]
+                screens = [*screens[:MAX_SCREENS - 1], new]
     named_views = [view for view, words in VIEW_WORDS.items() if any(word in text for word in words)]
     if len(named_views) == 1:
         wanted = named_views[0]
@@ -202,10 +208,12 @@ def ground(plan: dict, question: str) -> dict:
             else:
                 changes.append(f"질문이 말한 화면 추가({wanted})")
                 screens = [new, *screens][:MAX_SCREENS]
-    # A screen rrudrok no longer has: the nearest one, said on the screen.
+    # A screen rrudrok no longer has: the nearest one, said on the screen
+    # (also when the model already chose it: the analyst asked for the old one).
     for words, view, why in REMOVED_SCREENS:
-        if any(_word_in(word, text) for word in words) and not any(s["view"] == view for s in screens):
-            screens = [{"view": view}] if len(screens) == 1 else [{"view": view}, *screens][:MAX_SCREENS]
+        if any(_word_in(word, text) for word in words):
+            if not any(s["view"] == view for s in screens):
+                screens = [{"view": view}] if len(screens) == 1 else [{"view": view}, *screens][:MAX_SCREENS]
             changes.append(why)
     # A search for what rrudrok keeps under another name, next to the question's own words.
     for view, query, why, words in RELATED_QUERIES:
