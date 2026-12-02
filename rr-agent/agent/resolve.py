@@ -197,6 +197,8 @@ def resolve(agent, decision):
         for kind in ("case", "run"):
             if target.get(kind):
                 _select(agent, kind, check_selection(kind, target[kind]))
+        if isinstance(target.get("code_unit"), str):
+            targets["code_unit"] = {"unit": target["code_unit"], "pid": target.get("pid")}
         if target.get("pod_uid") or target.get("pod"):
             uid = target.get("pod_uid")
             label = target.get("pod")

@@ -19,11 +19,10 @@ _STATUSES = {
     "missing": "결과 파일 없음", "error": "조회 실패", "partial": "일부 결과",
     "denied": "승인 거절", "cancelled": "취소됨", "expired": "승인 만료",
 }
-_VIEWS = {"summary": "전체 요약", "nodes": "노드", "requests": "요청", "control-sockets": "제어 소켓",
-          "share-host": "호스트 공유", "pods": "파드 목록", "diff": "레플리카 비교",
-          "pod": "파드 상세", "between": "통신", "chains": "연결 근거",
-          "sessions": "세션", "drift": "변조 관측", "secrets": "비밀정보 메타데이터",
-          "timeline": "타임라인", "attack": "공격 기법(ATT&CK)"}
+_VIEWS = {"summary": "전체 요약", "nodes": "노드", "pods": "파드 목록", "pod": "파드 상세", "diff": "레플리카 비교",
+          "processes": "프로세스", "code": "코드", "sockets": "소켓", "between": "통신 관계", "sessions": "세션",
+          "secrets": "비밀정보", "drift": "변조 흔적", "host-accesses": "호스트 접근", "indicators": "지표",
+          "activities": "행위", "timeline": "타임라인", "log": "커널 로그", "find": "전체 검색"}
 _SAFE_METADATA = {"process_key", "object_key", "thread_key", "container_key",
                   "key_sha256", "key_label", "secret_id", "token_id", "secrets",
                   "payload_hash_verified"}
@@ -166,8 +165,7 @@ def _ioc_value(item):
     return text, _IOC_LABELS.get(item.get("type"), "기타")
 
 
-_IOC_VIEWS = {"between": "통신 관계", "sessions": "세션", "requests": "Go HTTP 요청", "chains": "연결 근거",
-              "drift": "변조 흔적", "timeline": "타임라인"}
+_IOC_VIEWS = {"indicators": "지표", "between": "통신 관계", "sessions": "세션", "drift": "변조 흔적"}
 
 
 def render_ioc_items(items: list, result: dict | None = None) -> str:
@@ -388,6 +386,18 @@ def render_result(result: dict) -> str | None:
             if isinstance(result.get("jobs"), list):
                 active = sum(isinstance(j, dict) and j.get("status") in {"starting", "started", "running"} for j in result["jobs"])
                 lines.append(f"진행 중인 분석 작업: {active}건")
+            rrudrok = result.get("rrudrok")
+            if isinstance(rrudrok, dict):
+                version = rrudrok.get("schema_version")
+                head = f"rrudrok: 스키마 v{version}" if type(version) is int else "rrudrok: 스키마 확인 불가"
+                if type(rrudrok.get("commands")) is int and rrudrok["commands"]:
+                    head += f" · show 화면 {rrudrok['commands']}개"
+                missing = [m for m in rrudrok.get("missing") or [] if isinstance(m, str) and _NAME.fullmatch(m)]
+                if isinstance(rrudrok.get("missing"), list):
+                    head += (" · rr-agent가 쓰는 화면 중 없는 것: " + ", ".join(missing[:10])) if missing else " · rr-agent가 쓰는 화면 모두 있음"
+                elif rrudrok.get("error"):
+                    head += " · 화면 목록(capabilities)을 읽지 못해 기본 목록을 씁니다"
+                lines.append(head)
             return "\n".join(lines)
         if isinstance(result.get("cases"), list):
             cases = result["cases"]

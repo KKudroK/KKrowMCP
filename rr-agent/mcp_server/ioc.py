@@ -27,7 +27,10 @@ _DOMAIN = re.compile(r"(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+
 _PRIVATE_SUFFIXES = (".local", ".internal", ".localhost", ".invalid", ".test", ".example", ".onion", ".svc")
 # Rule metadata rrudrok writes, not something seen in memory: an ATT&CK row's
 # technique.url made attack.mitre.org the only "public indicator" (12-01 RS01).
-_REFERENCE_KEYS = frozenset({"technique", "techniques"})
+# rrudrok v13 also hashes its own records (a code unit's stored detail, the
+# machine code of a function, a dossier): not file contents seen in memory.
+_REFERENCE_KEYS = frozenset({"technique", "techniques", "detail_sha256", "machine_code_sha256", "summary_sha256",
+                             "catalog_sha256", "basis"})
 PROVIDERS = ("virustotal", "abuseipdb", "malwarebazaar")
 _KEY_NAMES = {"virustotal": "VIRUSTOTAL_API_KEY", "abuseipdb": "ABUSEIPDB_API_KEY", "malwarebazaar": "MALWAREBAZAAR_API_KEY"}
 

@@ -67,7 +67,10 @@ def redact(value, roots=(), *, secret_context=False):
 # showed as "4건 중 3건". "data_artifacts", "payload_summary": up to 2.9 KB of a
 # chain row; the 연결 근거 screen showed "15건 중 8건" (12-01 RS01).
 HEAVY = ("basis", "decrypted_basis", "sightings", "api_usage", "stack_argv", "active_syscalls", "code_anomalies",
-         "environ", "conditions", "data_artifacts", "payload_summary")
+         "environ", "conditions", "data_artifacts", "payload_summary",
+         # rrudrok Schema v13 (27204e2): JSON blobs and nested provenance lists.
+         "detail_json", "evidence", "frames", "summary_json", "host_mounts", "containers", "sources", "filters",
+         "findings")
 _MIN_ROWS = 10
 
 

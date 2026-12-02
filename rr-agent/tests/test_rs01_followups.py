@@ -36,7 +36,7 @@ class PodCommandTests(unittest.TestCase):
         self.assertEqual(args[args.index("pod") + 1], "rs01-hildegard/api-gateway")
 
     def test_other_screens_still_filter_by_pod(self):
-        args = self.args("chains", pod="rs01-hildegard/api-gateway")
+        args = self.args("sessions", pod="rs01-hildegard/api-gateway")
         self.assertEqual(args[args.index("--pod") + 1], "rs01-hildegard/api-gateway")
 
 
@@ -100,8 +100,8 @@ class WholeRunTests(unittest.TestCase):
         self.assertEqual(agent.state["focus"]["pod"], "uid-1")  # still picked for the next question
 
     def test_follow_up_without_whole_run_words_stays_on_the_picked_pod(self):
-        agent = self.agent("연결 근거 보여 줘")
-        query_fixed.run(agent, RouteDecision("query", view="chains"))
+        agent = self.agent("변조 흔적 보여 줘")
+        query_fixed.run(agent, RouteDecision("query", view="drift"))
         self.assertEqual(agent.calls[0]["pod"], "uid-1")
 
     def test_a_pod_named_in_the_same_question_still_narrows_it(self):

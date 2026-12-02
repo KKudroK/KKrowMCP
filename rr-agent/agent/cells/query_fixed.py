@@ -1,4 +1,5 @@
 """Fixed screens: one rrudrok view per call, selectors checked by the cell."""
+from ..manual import POD_VIEWS
 from ..router import VIEWS, RouteDecision, safe_text
 
 _SELECTORS = ("kind", "query", "section")
@@ -32,17 +33,49 @@ def run(agent, decision):
     # run, without naming a pod itself, is not narrowed by a pod picked earlier.
     focus = agent.state["focus"].get("pod")
     whole_run = bool(focus) and _asks_whole_run(agent)
-    if focus and not whole_run and decision.view not in ("summary", "pods", "diff", "nodes"):
+    # Only views that rrudrok narrows by pod (--pod) get the selected pod.
+    if focus and not whole_run and (decision.view in POD_VIEWS or decision.view == "pod"):
         args["pod"] = focus
     if decision.view == "pod" and "pod" not in args:
         return _which_pod(agent)
+    unit = (getattr(agent, "targets", None) or {}).get("code_unit")
+    if decision.view == "code" and isinstance(unit, dict) and unit.get("unit"):
+        # "2번 코드 보여 줘" after a list of functions: that function, in that process.
+        args.pop("query", None)
+        args["unit"] = unit["unit"]
+        if type(unit.get("pid")) is int:
+            args["pid"] = unit["pid"]
     result = agent.call("get_result", args)
+    if decision.view == "code" and "unit" not in args:
+        result = _code_by_process(agent, args, result)
     if "pod" in args and isinstance(result.get("evidence"), dict):
         # Shown on the screen: which pod this result was narrowed to, by name.
         result["evidence"]["scope"] = {"pod": agent.state["focus"].get("pod_label") or args["pod"]}
-    elif whole_run and decision.view not in ("summary", "pods", "diff", "nodes", "pod") \
-            and isinstance(result.get("evidence"), dict):
+    elif whole_run and decision.view in POD_VIEWS and isinstance(result.get("evidence"), dict):
         result["evidence"]["scope"] = {"whole_run": agent.state["focus"].get("pod_label") or focus}
+    return result
+
+
+def _code_by_process(agent, args, result):
+    """Same function name in several processes: the question names one of
+    them ("stratum_miner의 main.main") → that process's function."""
+    env = result.get("evidence") if isinstance(result, dict) else None
+    if not isinstance(env, dict) or type((env.get("digest") or {}).get("same_name")) is not int:
+        return result
+    question = (agent.state.get("question") or "").lower()
+    rows = [r for r in env.get("data") or [] if isinstance(r, dict)]
+    named = {(r.get("comm"), r.get("host_pid")) for r in rows
+             if isinstance(r.get("comm"), str) and len(r["comm"]) >= 3 and r["comm"].lower() in question
+             and type(r.get("host_pid")) is int}
+    if len(named) != 1:
+        return result
+    comm, pid = named.pop()
+    again = agent.call("get_result", dict(args, pid=pid))
+    if isinstance(again.get("evidence"), dict):
+        targets = getattr(agent, "targets", None)
+        if isinstance(targets, dict):
+            targets.setdefault("matched", []).append(f"같은 이름 함수 중 {comm}(pid {pid})의 함수")
+        return again
     return result
 
 

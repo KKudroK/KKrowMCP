@@ -6,33 +6,49 @@ result-analysis tool choice share one fixed prompt prefix with both manuals
 once and reuses it; the per-turn memo comes after it. CodeAct reads the view
 manual too.
 
-Views follow rrudrok's own `show` reference (docs/cli_design_and_reference.md
-and docs/recovery_and_views.md in KKudroK/rrudrok). Only selectors that
-rr-agent passes to rrudrok are described (mcp_server/rrudrok_cli.py).
+Views follow rrudrok's own `show` commands (Schema v13, rrudrok 27204e2,
+`rrudrok show capabilities --json`). Only selectors that rr-agent passes to
+rrudrok are described (mcp_server/rrudrok_cli.py COMMANDS). tests/test_v13.py
+checks this file against the capabilities of that rrudrok, so a command or a
+filter rrudrok drops shows up as a failing test, not as a wrong answer.
 To teach the model something new, edit this file, not the examples.
 """
 from __future__ import annotations
 
-# The 15 rrudrok `show` screens, in rrudrok's own three stages.
-# attack needs rrudrok 1.0.1+ (schema v10): an older binary says so (service.py).
-VIEWS = ("summary", "nodes", "pods", "diff", "pod",
-         "secrets", "control-sockets", "share-host",
-         "between", "chains", "requests", "sessions", "drift", "timeline", "attack")
+# The rrudrok `show` commands the model may choose, in the order of the manual.
+VIEWS = ("summary", "nodes", "pods", "pod", "diff",
+         "processes", "code", "sockets", "between", "sessions",
+         "secrets", "drift", "host-accesses", "indicators",
+         "activities", "timeline", "log", "find")
 
-# Optional selectors and the screens that accept them (rrudrok_cli.py).
+# Views that take the selected pod (rrudrok --pod). The others show the whole run.
+POD_VIEWS = ("processes", "code", "sockets", "between", "sessions", "secrets", "drift", "host-accesses",
+             "indicators", "activities", "timeline", "find")
+# A pod picked earlier does not narrow these lists of the whole run.
+RUN_VIEWS = ("summary", "nodes", "pods", "diff", "log")
+
+# kind values each screen accepts (rrudrok_cli.COMMANDS says which flag).
 KINDS = {
     "drift": ("memfd_fileless", "identity_mismatch", "host_socket_mount", "modified_exec_vma",
               "unlinked_artifact", "writable_container_artifact", "temporary_archive",
-              # rrudrok 1.0.1 (12-01 pull): host files found in memory
               "host_persistence_config", "host_build_artifact", "oci_image_document"),
-    "secrets": ("k8s_sa_jwt", "env_secret", "runtime_credential"),
-    "timeline": ("sandbox", "process", "shim_exec", "exited", "printk", "capture", "residual"),
-    "share-host": ("sharing", "access"),
+    "secrets": ("k8s_sa_jwt", "env_secret", "runtime_credential", "symmetric_key", "bearer_token",
+                "db_credential", "cloud_credential", "tls_private_key"),
+    "processes": ("live", "exited_slab", "core_only", "census_only"),
+    "sessions": ("http", "grpc", "tls", "k8s_api"),
+    "host-accesses": ("held_file", "mapped_mount", "device_node"),
+    "indicators": ("ip", "domain", "url", "sha256"),
+    "activities": ("spawn", "execute", "load", "open", "read", "write", "listen", "connect", "accept", "send",
+                   "receive", "attach", "trace", "change_identity", "enter", "modify", "delete"),
+    "timeline": ("in_progress", "retained", "residual"),
+    "code": ("go", "c", "rust"),
 }
 # Words that name each kind in a question (lower case). A kind the question
 # does not name is dropped by code (cells/query.py): "변조 흔적 전체" after a
 # memfd question kept kind=memfd_fileless, "타임라인 보여 줘" got
-# kind=sandbox (1 of 86 events) (12-01 RS04).
+# kind=sandbox (1 of 86 events) (12-01 RS04). Kind names of one or two
+# letters ("c", "ip") count only through these words, and longer English
+# names only as whole words ("ip" is not in "zip").
 KIND_WORDS = {
     "memfd_fileless": ("memfd", "fileless", "파일리스", "파일 없이", "메모리에서만"),
     "identity_mismatch": ("identity", "masquerad", "위장", "정체", "이름을 바꾼", "이름 바꾼", "이름을 바꿔",
@@ -48,26 +64,64 @@ KIND_WORDS = {
     "k8s_sa_jwt": ("jwt", "serviceaccount", "서비스어카운트", "sa 토큰"),
     "env_secret": ("env_secret", "환경변수", "환경 변수"),
     "runtime_credential": ("runtime_credential", "credential", "런타임 자격"),
-    "sandbox": ("sandbox", "샌드박스"),
-    "process": ("프로세스 이벤트", "process 이벤트"),
-    "shim_exec": ("shim",),
-    "exited": ("exited", "종료된 프로세스", "종료 이벤트"),
-    "printk": ("printk", "커널 로그", "dmesg"),
-    "capture": ("수집 시각", "capture"),
-    "residual": ("residual", "잔존"),
-    "sharing": ("sharing", "네임스페이스 공유", "자격 공유"),
-    "access": ("access", "호스트 경로 접근", "fd 접근"),
+    "symmetric_key": ("symmetric", "대칭키", "대칭 키", "암호화 키"),
+    "bearer_token": ("bearer", "베어러"),
+    "db_credential": ("db_credential", "db 비밀번호", "데이터베이스 비밀번호"),
+    "cloud_credential": ("cloud_credential", "클라우드 자격", "aws 키"),
+    "tls_private_key": ("private key", "개인키", "개인 키"),
+    "live": ("살아 있는 프로세스", "실행 중인 프로세스"),
+    "exited_slab": ("종료된 프로세스", "끝난 프로세스", "exited"),
+    "core_only": ("코어에만",),
+    "census_only": ("census",),
+    "http": ("http 요청", "http 세션"),
+    "grpc": ("grpc 요청",),
+    "tls": ("tls 세션", "복호화된 세션"),
+    "k8s_api": ("k8s api", "쿠버네티스 api", "api 서버 요청", "kube api"),
+    "held_file": ("held_file", "열고 있는 호스트 파일"),
+    "mapped_mount": ("mapped_mount", "호스트 마운트", "호스트 경로 마운트"),
+    "device_node": ("device_node", "장치 파일", "디바이스 파일"),
+    "ip": ("ip 주소", "아이피", "ip 목록", "ip가", "ip는", "ip를", "공개 ip"),
+    "domain": ("도메인",),
+    "url": ("url 목록", "주소 목록"),
+    "sha256": ("sha256", "해시값", "파일 해시"),
+    "spawn": ("spawn", "자식 프로세스", "프로세스를 띄운", "프로세스를 만든"),
+    "execute": ("execve", "실행한 파일", "실행 기록"),
+    "load": ("라이브러리 로드", "로드한", "불러온 라이브러리"),
+    "open": ("연 파일", "파일을 연", "열어 본"),
+    "read": ("읽은 파일", "읽은 데이터"),
+    "write": ("쓴 파일", "기록한 파일", "쓴 데이터"),
+    "listen": ("리슨", "대기 포트", "열어 둔 포트"),
+    "connect": ("접속한", "연결한 곳", "연결을 시도"),
+    "accept": ("접속을 받은", "연결을 받은"),
+    "send": ("보낸", "전송한", "유출"),
+    "receive": ("받은 데이터", "수신한"),
+    "attach": ("붙은 프로세스",),
+    "trace": ("ptrace", "추적한"),
+    "change_identity": ("권한 상승", "setuid", "신원 변경", "권한을 바꾼"),
+    "enter": ("setns", "nsenter", "네임스페이스 진입", "네임스페이스에 들어간"),
+    "modify": ("수정한", "변경한 파일"),
+    "delete": ("삭제한 파일", "지운 파일", "unlink"),
+    "in_progress": ("진행 중이던", "진행 중인"),
+    "retained": ("보존된",),
+    "residual": ("잔존", "남은 흔적"),
+    "go": ("go 함수", "go 코드", "golang"),
+    "c": ("c 함수", "c 코드", "네이티브 코드"),
+    "rust": ("rust 함수", "rust 코드"),
 }
 # Screen titles the analyst reads (screens.TITLES) and words for them. When a
 # question names exactly one of these screens and the model chose another,
 # code adds the named one: "연결 근거 보여 줘" went to between (0 rows)
 # instead of chains (12 rows) (12-01 RS04).
-VIEW_WORDS = {"chains": ("연결 근거", "체인"), "timeline": ("타임라인", "시간순"),
-              "drift": ("변조 흔적",), "sessions": ("세션",), "secrets": ("비밀정보",),
-              "pods": ("파드 목록",), "summary": ("전체 요약",), "between": ("통신 관계",),
-              "requests": ("go http 요청", "http 요청"), "diff": ("레플리카 비교",),
-              "attack": ("att&ck", "attack", "mitre", "공격 기법", "기법")}
-QUERY_VIEWS = ("secrets", "drift")
+VIEW_WORDS = {"timeline": ("타임라인", "시간순"), "drift": ("변조 흔적",), "sessions": ("세션",),
+              "secrets": ("비밀정보",), "pods": ("파드 목록",), "summary": ("전체 요약",),
+              "between": ("통신 관계",), "diff": ("레플리카 비교",), "processes": ("프로세스 목록", "프로세스 계보"),
+              "code": ("의사코드", "디스어셈", "pseudocode", "disasm", "함수 목록", "코드 보여", "코드 분석", "코드를 보여"),
+              "activities": ("행위 기록", "활동 기록", "한 일 목록"), "indicators": ("지표 목록", "indicator"),
+              "host-accesses": ("호스트 접근",), "sockets": ("소켓 목록", "소켓 상태", "열린 소켓"),
+              "log": ("커널 로그", "dmesg", "printk"), "find": ("전체 검색",)}
+# Screens that take a search word (query), and what the word searches.
+QUERY_VIEWS = ("processes", "code", "sockets", "between", "sessions", "drift", "indicators", "activities",
+               "log", "find")
 # Words that ask for the whole run. A pod picked in an earlier question then
 # does not narrow this one (it stays picked): "전체 요약 보여 줘" after an
 # api-gateway question showed api-gateway's sessions only (12-01 RS01).
@@ -83,50 +137,67 @@ RELATED_QUERIES = (
      ("ld.so.preload", "ld_preload", "ld preload", "preload", "프리로드", "공유 라이브러리", "라이브러리 주입",
       "shared object", "shared librar")),
 )
+# Screens rrudrok 27204e2 removed, and the screen that now shows the nearest
+# thing: (words in a question, view, why). ATT&CK judgments, the chains of
+# evidence and Go HTTP requests are gone from `show` (12-02); behaviors are
+# kept as activities, requests as sessions.
+REMOVED_SCREENS = (
+    (("공격 기법", "att&ck", "mitre", "공격 테크닉", "attack technique"), "activities",
+     "이 rrudrok(27204e2)에는 공격 기법(ATT&CK) 화면이 없어 행위 화면으로 봅니다"),
+    (("연결 근거", "체인", "chains"), "between",
+     "이 rrudrok(27204e2)에는 연결 근거(chains) 화면이 없어 통신 관계 화면으로 봅니다"),
+    (("go http 요청", "http 요청 목록"), "sessions",
+     "이 rrudrok(27204e2)에는 Go HTTP 요청 화면이 없어 세션 화면으로 봅니다"),
+)
 # What a result question needs, decided by the model: show = the chosen screens
 # as they are answer it; investigate = follow or combine evidence (CodeAct).
 # English on purpose: the Korean prompt says 분석 everywhere (분석 실행, 분석
 # 결과, 분석기 설명서), and a choice named 분석 drew every answer to it.
 NEEDS = ("show", "investigate")
 MAX_SCREENS = 3
-POD_SECTIONS = ("boundary", "tree", "tty", "net", "chains", "secrets", "api", "sessions", "drift",
-                "control", "share-host", "host-access", "gaps")
+# Parts of the pod dossier (rrudrok `show pod` keys), chosen by rr-agent.
+POD_SECTIONS = ("tree", "net", "sessions", "secrets", "drift", "host-access", "activities", "diff")
 
 ROUTE_MANUAL = """[칸 설명서]
 server (서버 관리) — 덤프 안의 내용은 보지 않는다.
 - list_dumps: 분석할 수 있게 등록된 덤프(case) 이름 목록. 예: 덤프 뭐 있어, 분석할 수 있는 거.
 - list_runs: 이미 돌린 분석 결과(run) 여러 건의 목록(끝난 것·진행 중인 것 모두). 예: 분석 목록, 결과 목록, run 뭐 있어, 어떤 분석을 돌렸는지. 질문에 '목록'이 있으면 get_status가 아니다.
-- server_status: 서버 디스크·메모리와 진행 중인 분석 작업 수.
+- server_status: 서버 디스크·메모리와 진행 중인 분석 작업 수, rrudrok 버전.
 - get_audit: 이 run에서 부른 도구 기록.
 - cleanup: 에이전트 로그나 보고서 정리. 먼저 지울 후보 목록을 보여 주고(승인 불필요), 실제로 지울 때만 승인. 덤프와 분석 결과는 지우지 않는다.
 analyze (분석 실행) — 새 분석을 시작하거나 run 한 건의 진행을 본다. 끝난 결과의 내용은 읽지 않는다(그건 query).
 - start_analysis: 덤프를 새로 분석한다. 입력 검사 후 승인을 받고 시작하며 수 분 걸린다.
 - check_case: 분석 전에 입력 파일만 검사한다.
 - get_status: 선택된 run 한 건이 어디까지 됐는지 본다(진행 중·끝남·실패, 로그 끝부분). 예: 분석 끝났어?, 아직 돌아가? 목록이 아니고 결과 내용도 보지 않는다.
-query (결과 조회) — 끝난 run에서 파드·통신·세션·변조·비밀정보·타임라인·요약 등 덤프 안의 내용을 읽는다. 어떤 화면을 볼지는 [도구 고르기]에서 다시 고르므로 action은 null.
+query (결과 조회) — 끝난 run에서 파드·프로세스·코드(함수)·통신·세션·변조·비밀정보·행위·타임라인·요약 등 덤프 안의 내용을 읽는다. 어떤 화면을 볼지는 [도구 고르기]에서 다시 고르므로 action은 null.
 ioc (외부 평판) — 결과에서 공개 IP·도메인·해시를 추린다(extract_iocs). 외부 평판 조회를 분명히 요청할 때만 lookup_iocs(승인 필요). 원본 덤프나 파일은 보내지 않는다.
 report (보고서) — 보고서 파일을 명시적으로 요청할 때만 build_report(PDF/HTML). 만든 보고서 목록은 list_reports."""
 
 VIEW_MANUAL = """[화면 설명서] rrudrok 분석 결과 화면. 화면 하나가 한 가지 대상을 보여 준다.
-1단계 클러스터·파드 현황
-- summary: 노드·파드·체인·시크릿·세션·드리프트 건수, 분석 상태(complete/partial), 수집 시간창. 전체 상황이나 개수를 물을 때.
-- nodes: 노드별 파드 수, PodDump 수, 노드 간 연결 상태.
-- pods: 복원된 파드 목록(이름·네임스페이스·IP·상태 SANDBOX_ALIVE/OOM_KILL_CANDIDATE/SANDBOX_DEAD_RESIDUAL/POLICY_BOUNDARY_ONLY). 종료된 파드도 포함.
-- diff: 같은 워크로드의 레플리카끼리 비교. 이상 징후가 가장 적은 파드를 기준으로 자동 비교한다. 정상 레플리카와 뭐가 다른지 물을 때.
-- pod: 선택된 파드 하나의 상세. section으로 일부만 본다: boundary(상태·수집 경계), tree(프로세스 계보·exe·cmdline·environ), tty(kubectl exec 화면), net(통신 관계), chains, secrets·api(SA 토큰과 K8s API 요청), sessions, drift, control(CRI 제어 소켓), share-host·host-access(호스트 공유·접근), gaps(미수집·미지원 경계).
-2단계 제어 평면·자격증명·격리
-- secrets: 복구된 ServiceAccount JWT, 환경변수·힙 비밀정보와 출처 파드, 소유 파드 불일치. kind: k8s_sa_jwt, env_secret, runtime_credential. query로 검색어.
-- control-sockets: 컨테이너 런타임 UNIX 제어 소켓 연결, FD 보유자, 복원된 CRI gRPC 요청·응답.
-- share-host: 호스트 네임스페이스·자격 공유(kind=sharing)와 호스트 경로·FD 접근 경로(kind=access).
-3단계 교차 계층 증거
-- between: 클러스터 전체의 노드 간·파드 간 확인된 통신 관계(Service VIP, 5-튜플, TIME_WAIT, TCP 순서 번호 검증)와 연결 없음 요약. 파드 하나가 누구와 통신했는지는 pod 화면 section=net.
-- chains: 런타임 핸들 → 커널 FD → 소켓/CRI → 상대 파드로 이어지는 연결 근거, kubectl exec 자손 계보.
-- requests: Go HTTP/1·HTTP/2·gRPC 요청 객체와 그 고루틴·소켓·상대 파드. Go 런타임만.
-- sessions: 평문 HTTP, 복호화된 TLS·AEAD 세션, CRI gRPC 조각. 메모리 원문 일부가 들어 있다.
-- drift: 컨테이너 시작 뒤 생긴 변조 흔적. kind: memfd_fileless(파일 없이 메모리에서 실행), identity_mismatch(실행 이름·경로 불일치), host_socket_mount(호스트 소켓·타 파드 경로 마운트), modified_exec_vma(파일 없는 실행 메모리), unlinked_artifact(삭제됐지만 남은 파일), writable_container_artifact, temporary_archive, host_persistence_config(호스트 자동 실행 설정), host_build_artifact, oci_image_document. query로 검색어.
-- timeline: 시간순 이벤트. 부팅 기준·수집 시각·시각 미상을 나눈다. kind: sandbox, process, shim_exec, exited, printk, capture, residual.
-- attack: 분석기가 근거로 판정한 MITRE ATT&CK 기법(기법 번호·판정·파드·근거). 공격 기법, ATT&CK, 어떤 공격인지 물을 때.
-조건: kind는 drift·secrets·timeline·share-host에만, query는 secrets·drift에만, section은 pod에만 쓴다. 파드를 가리킨 질문에는 선택된 파드가 자동으로 붙는다.
+1단계 현황
+- summary: 노드·파드·프로세스·통신·세션·비밀정보·변조·행위·코드 건수, 분석 상태(complete/partial), 수집 노드. 전체 상황이나 개수를 물을 때.
+- nodes: 노드별 커널 버전, 수집 정책, 파드·프로세스 수.
+- pods: 복원된 파드 목록(이름·네임스페이스·IP·상태 target/active/dead, PodDump 수). 종료된 파드도 포함.
+- pod: 선택된 파드 하나의 상세. section으로 일부만 본다: tree(프로세스), net(통신 상대·소켓), sessions, secrets, drift, host-access(호스트 접근), activities(행위), diff(레플리카 차이). section 없으면 개요.
+- diff: 같은 워크로드의 레플리카끼리 미리 비교해 둔 차이(종류 process/drift/network/secret…, 심각도). 정상 레플리카와 뭐가 다른지 물을 때.
+2단계 프로세스·코드
+- processes: 프로세스(살아 있는·종료 후 남은·코어에만 있는). 실행 파일 경로, 부모, 이름 위장(spoofed_comm), 실행 파일 삭제, 권한 변경. kind: live, exited_slab, core_only, census_only. query는 프로세스 이름(comm).
+- code: 메모리에서 복원한 함수(Go·C·Rust). query에 함수 이름(예: main.main)을 주면 그 함수의 의사코드·호출하는 함수·문자열을 보여 주고, 없으면 함수 목록. 같은 이름 함수가 여러 프로세스에 있으면 후보를 보여 준다. kind는 언어(go, c, rust).
+3단계 통신·데이터
+- sockets: 커널 소켓(프로토콜·주소·상태·소유 프로세스). query는 IP.
+- between: 파드 간·노드 간 확인된 통신 관계(직접 TCP, conntrack, Service VIP)와 상대. query는 상대 파드 이름·IP.
+- sessions: 메모리에서 복원한 HTTP·gRPC·TLS 복호화·K8s API 요청. kind: http, grpc, tls, k8s_api. query는 URI·호스트·SNI 검색어.
+4단계 흔적·자격증명
+- secrets: 복구된 자격증명(ServiceAccount JWT, 환경변수 비밀, 대칭키, bearer 토큰 등)과 출처 파드, 여러 파드·노드로 퍼진 것. kind: k8s_sa_jwt, env_secret, runtime_credential, symmetric_key, bearer_token, db_credential, cloud_credential, tls_private_key.
+- drift: 컨테이너 시작 뒤 생긴 변조 흔적. kind: memfd_fileless(파일 없이 메모리에서 실행), identity_mismatch(실행 이름·경로 불일치), host_socket_mount(호스트 소켓·타 파드 경로 마운트), modified_exec_vma(변조된 실행 메모리), unlinked_artifact(삭제됐지만 남은 파일), writable_container_artifact, temporary_archive, host_persistence_config(호스트 자동 실행 설정), host_build_artifact, oci_image_document. query는 경로 검색어.
+- host-accesses: 컨테이너가 호스트 자원에 닿은 경로(호스트 파일을 열고 있음·호스트 경로 마운트·장치 파일), 심각도. kind: held_file, mapped_mount, device_node.
+- indicators: 결과에서 뽑은 사실 지표(IP, 도메인, URL, SHA-256)와 나온 곳. kind: ip, domain, url, sha256. query는 값 검색어.
+5단계 행위·시간
+- activities: 누가(프로세스) 무엇을 했는지(17가지 동사: spawn, execute, load, open, read, write, listen, connect, accept, send, receive, attach, trace, change_identity, enter, modify, delete)와 대상. kind는 동사, query는 대상 이름.
+- timeline: 행위와 수집 시각을 시간순으로. kind: in_progress(수집 순간 진행 중), retained(남아 있음), residual(잔존).
+- log: 커널 로그(dmesg). query는 메시지 검색어.
+- find: 모든 표에서 검색어 하나를 찾는다(프로세스·파일·소켓·세션·비밀정보·변조·코드·지표 등). 어느 화면인지 모를 때. query 필수.
+조건: kind·query는 위에 적힌 화면에만, section은 pod에만 쓴다. 파드를 가리킨 질문에는 선택된 파드가 자동으로 붙는다.
 주의: 화면에 없다고 실제로 없었다는 뜻이 아니다(수집 범위·잘림). 관측은 실행·성공·인과를 입증하지 않는다."""
 
 
@@ -134,7 +205,8 @@ PICK_RULES = """[도구 고르기 규칙] [도구 고르기] 요청이 오면 �
 - screens: 답에 필요한 화면을 화면 설명서에서 1~3개 고른다. 질문에 나온 대상마다 그 대상을 보여 주는 화면을 넣는다.
 - 질문이 직전 화면의 #번호를 가리키면 그 항목이 나온 화면을 넣는다. 파드를 가리키면 pod 화면이다.
 - kind·query는 질문에 그 종류나 검색어가 나올 때만 적는다(예: memfd 흔적 있어? → drift kind=memfd_fileless). 종류를 말하지 않은 질문에는 쓰지 않는다.
-- pod 화면은 질문이 묻는 부분의 section을 적는다(통신=net, 프로세스=tree, 변조=drift, 세션=sessions, 비밀정보=secrets). 파드 전체 개요만 물으면 section 없이.
+- 함수나 코드를 물으면 code 화면이고, 질문에 나온 함수 이름을 query에 그대로 적는다(예: main.main 코드 보여 줘 → code query=main.main).
+- pod 화면은 질문이 묻는 부분의 section을 적는다(통신=net, 프로세스=tree, 변조=drift, 세션=sessions, 비밀정보=secrets, 한 일=activities). 파드 전체 개요만 물으면 section 없이.
 - need는 show 또는 investigate.
   show: 고른 화면의 내용을 그대로 보여 주면 답이 되는 질문. 있는지·몇 개인지·목록·상세도 show. 화면이 여러 개여도, diff·between처럼 비교를 보여 주는 화면이어도 show.
   investigate: 화면 2개 이상이 필요하고, 한 화면에서 찾은 대상을 다른 화면에서 다시 찾아 이어 보거나 여러 화면의 값을 맞춰 이유나 순위를 판단해야 답이 되는 질문. 화면이 1개면 show다."""

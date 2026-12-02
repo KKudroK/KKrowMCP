@@ -14,54 +14,69 @@ from __future__ import annotations
 
 from collections import Counter
 
-# Category fields counted for each list view, in display order.
+# Category fields counted for each list view, in display order (rrudrok Schema v13 rows).
 GROUPS = {
     "pods": ("state",),
+    "processes": ("lifecycle",),
     "drift": ("drift_kind",),
     "secrets": ("secret_kind",),
     "sessions": ("protocol", "source_kind"),
-    "requests": ("protocol",),
-    "timeline": ("kind",),
-    "chains": ("chain_kind", "confidence"),
+    "between": ("relation_kind", "flow_category"),
+    "sockets": ("protocol", "state"),
+    "timeline": ("temporal_state", "entry_kind"),
+    "activities": ("verb", "temporal_state"),
+    "indicators": ("indicator_kind", "source_table"),
+    "host-accesses": ("access_kind", "severity"),
+    "diff": ("diff_category", "severity"),
+    "code": ("dialect", "status"),
+    "log": ("level",),
+    "find": ("entity_kind",),
+    "anomalies": ("anomaly_kind",),
+    "goroutines": ("status_label",),
+    "diagnostics": ("severity", "stage"),
 }
 # Views whose rows belong to a pod: count rows per pod as well.
-BY_POD = ("drift", "secrets", "sessions", "requests", "chains")
-# Lists inside one pod (show pod), by rrudrok section.
+BY_POD = ("processes", "drift", "secrets", "sessions", "between", "host-accesses", "code")
+# Lists inside one pod (rrudrok `show pod`), by rr-agent section. rrudrok
+# 27204e2 returns the whole dossier; rr-agent keeps the section's lists.
 POD_LISTS = {
-    "boundary": (),
-    "tree": ("processes", "tty_buffers", "syscall_buffers", "runtime_objects"),
-    "tty": ("tty_buffers",),
-    "net": ("relations", "sockets", "timewait_sockets"),
-    "chains": ("chains",),
-    "secrets": ("secrets",),
-    "api": ("secrets",),
+    "tree": ("processes",),
+    "net": ("peer_relations", "sockets"),
     "sessions": ("sessions",),
-    "drift": ("drift_files", "vfs_residuals", "carved_artifacts"),
-    "control": ("control.connections", "control.calls"),
-    "share-host": ("share_host.tasks", "host_access.accesses"),
-    "host-access": ("host_access.accesses",),
-    "gaps": ("evidence_gaps", "slab_decay"),
+    "secrets": ("secrets",),
+    "drift": ("drift_files",),
+    "host-access": ("host_accesses",),
+    "activities": ("activities",),
+    "diff": ("replica_differences",),
 }
-# The lists a screen numbers for each section: kept when the dossier is cut.
-SHOWN = {"tree": ("processes",), "tty": ("tty_buffers",), "net": ("relations", "sockets"), "chains": ("chains",),
-         "secrets": ("secrets",), "api": ("secrets",), "sessions": ("sessions",), "drift": ("drift_files",),
-         "control": ("control",), "share-host": ("share_host",), "host-access": ("host_access",),
-         "gaps": ("evidence_gaps",)}
+# The overview (no section) shows these lists; the rest are counted.
+POD_OVERVIEW = ("processes", "peer_relations", "drift_files")
 
 
 def shown_lists(view: str, selector: dict | None) -> tuple:
     if view != "pod":
         return ()
     section = (selector or {}).get("section") or ""
-    return ("pod", *[k for s in str(section).split(",") for k in SHOWN.get(s, ())])
+    keys = [k for s in str(section).split(",") for k in POD_LISTS.get(s, ())]
+    return ("pod", *(keys or POD_OVERVIEW))
 
 
-ALL_POD_LISTS = ("processes", "relations", "sockets", "timewait_sockets", "chains", "secrets", "sessions",
-                 "drift_files", "vfs_residuals", "carved_artifacts", "tty_buffers", "control.connections",
-                 "control.calls", "share_host.tasks", "host_access.accesses", "evidence_gaps")
-SUMMARY_COUNTS = ("nodes", "pods", "processes", "core_processes", "kernel_only_processes", "sockets",
-                  "horizontal_relations", "cross_layer_chains", "secrets", "session_buffers", "runtime_requests",
-                  "drift_files", "carved_artifacts", "code_units", "runtime_objects", "goroutines", "diagnostics")
+ALL_POD_LISTS = ("processes", "peer_relations", "sockets", "sessions", "secrets", "drift_files", "host_accesses",
+                 "activities", "replica_differences")
+
+
+def pod_part(data, section):
+    """The dossier with only the asked section's lists (all of them counted elsewhere)."""
+    if not isinstance(data, dict):
+        return data
+    keys = [k for s in str(section or "").split(",") for k in POD_LISTS.get(s, ())] or list(POD_OVERVIEW)
+    return {key: value for key, value in data.items() if not isinstance(value, list) or key in keys}
+
+
+# Run counts shown by the summary screen, in order (TableCountSummary keys).
+SUMMARY_COUNTS = ("processes", "sockets", "peer_relations", "sessions", "secrets", "drift_files", "host_accesses",
+                  "indicators", "activities", "code_units", "goroutines", "runtime_objects", "carved_artifacts",
+                  "data_buffers", "conntrack")
 TOP = 8  # categories or pods listed per breakdown; the rest are summed as "기타"
 
 
@@ -102,7 +117,7 @@ def _get(data: dict, dotted: str):
 
 
 def _rows_by_pod(rows, view):
-    prefix = "src_" if view == "chains" else ""
+    prefix = "src_" if view == "between" else ""
     labels = []
     for row in rows:
         if view == "secrets":
@@ -155,12 +170,47 @@ def tree_order(rows: list) -> list:
     return out
 
 
+_DRIFT_RANK = {kind: n for n, kind in enumerate((
+    "memfd_fileless", "identity_mismatch", "modified_exec_vma", "unlinked_artifact", "host_socket_mount",
+    "writable_container_artifact", "temporary_archive", "host_build_artifact", "oci_image_document",
+    "host_persistence_config"))}
+_SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+
+
+def _drift_key(row):
+    if not isinstance(row, dict):
+        return (99, True)
+    return (_DRIFT_RANK.get(str(row.get("drift_kind")), 50), row.get("unlinked") is not True)
+
+
+def _secret_key(row):
+    if not isinstance(row, dict):
+        return (True,) * 3
+    return (row.get("holder_mismatch") is not True, row.get("cross_pod_spread") is not True,
+            row.get("cross_node_spread") is not True)
+
+
+def _indicator_key(row):
+    kind = str(row.get("indicator_kind")) if isinstance(row, dict) else ""
+    return {"sha256": 0, "url": 1, "domain": 2}.get(kind, 3)
+
+
 def order(view: str, rows: list) -> list:
-    """Important rows first, so the first page shows them. Stable otherwise."""
+    """Important rows first, so the first page shows them. Stable otherwise.
+    RS01 (12-02, v13): 442 of 546 drift rows were host_persistence_config;
+    the memfd and identity rows were behind them."""
     if view == "processes":
         return tree_order(rows)
     if view == "pods":
         return sorted(rows, key=lambda row: pod_rank(row) if isinstance(row, dict) else (True,) * 4)
+    if view in ("drift", "drift_files"):
+        return sorted(rows, key=_drift_key)
+    if view in ("secrets",):
+        return sorted(rows, key=_secret_key)
+    if view in ("host-accesses", "host_accesses", "diff", "replica_differences"):
+        return sorted(rows, key=lambda r: _SEVERITY_RANK.get(str(r.get("severity")).lower(), 5) if isinstance(r, dict) else 9)
+    if view == "indicators":
+        return sorted(rows, key=_indicator_key)
     return rows
 
 
@@ -172,14 +222,10 @@ def summarize(view: str, data, selector: dict | None = None) -> dict:
             return _summary(data)
         if view == "pod" and isinstance(data, dict):
             return _pod(data, (selector or {}).get("section"))
-        if view == "between" and isinstance(data, dict):
-            return _between(data)
         if view == "nodes" and isinstance(data, list):
             return _nodes(data)
-        if view == "diff" and isinstance(data, dict):
-            return _diff(data)
-        if view == "attack" and isinstance(data, list):
-            return _attack(data)
+        if view == "code" and isinstance(data, dict) and "pseudocode" in data:
+            return _code_unit(data)
         if isinstance(data, list):
             return _list(view, data)
         if isinstance(data, dict):
@@ -214,39 +260,51 @@ def _list(view, rows):
             out["same_name"] = repeated
     if view in BY_POD and rows:
         out["by_pod"] = _rows_by_pod(rows, view)
+    dicts = [r for r in rows if isinstance(r, dict)]
     if view == "drift":
-        out["executable"] = sum(1 for r in rows if isinstance(r, dict) and r.get("is_executable") is True)
-        out["unlinked"] = sum(1 for r in rows if isinstance(r, dict) and r.get("unlinked") is True)
+        out["unlinked"] = sum(1 for r in dicts if r.get("unlinked") is True)
     if view == "secrets":
-        out["cross_pod"] = sum(1 for r in rows if isinstance(r, dict) and r.get("cross_pod_spread") is True)
+        out["cross_pod"] = sum(1 for r in dicts if r.get("cross_pod_spread") is True)
+        out["holder_mismatch"] = sum(1 for r in dicts if r.get("holder_mismatch") is True)
+    if view == "processes":
+        flagged = [r for r in dicts if process_flags(r)]
+        if flagged:
+            out["flagged"] = [{"pid": r.get("host_pid"), "comm": _text(r.get("comm"), 40), "flags": process_flags(r),
+                               "pod": pod_label(r)} for r in flagged[:TOP]]
+            out["flagged_total"] = len(flagged)
+    if view == "code":
+        out["processes"] = _count(f"{_text(r.get('comm'), 40) or '?'} (pid {r.get('host_pid')})" for r in dicts)
+    if view == "activities":
+        out["subjects"] = _count(_text(r.get("subject_label"), 60) for r in dicts)
     return out
+
+
+# What makes a process row stand out (ProcessView flags).
+_PROCESS_FLAGS = (("spoofed_comm", "이름 위장"), ("exe_unlinked", "실행 파일 삭제됨"), ("cred_differs", "권한 바뀜"))
+
+
+def process_flags(row) -> list:
+    return [label for key, label in _PROCESS_FLAGS if isinstance(row, dict) and row.get(key) is True]
 
 
 def _summary(data):
     counts = data.get("counts") if isinstance(data.get("counts"), dict) else {}
-    out = {"status": _text(data.get("overall_status"), 30),
-           "counts": {key: counts[key] for key in SUMMARY_COUNTS if type(counts.get(key)) is int}}
-    engines = data.get("engines") if isinstance(data.get("engines"), list) else []
-    if engines:
-        out["engines"] = _count(_text(e.get("status"), 30) for e in engines if isinstance(e, dict))
-        trouble = []
-        for e in engines:
-            if not isinstance(e, dict) or str(e.get("status") or "").lower() in ("ok", "complete", "completed", "success"):
-                continue
-            name = _text(e.get("engine_name"), 40)
-            if name:
-                item = {"name": name, "status": _text(e.get("status"), 30)}
-                for key in ("error_count", "warning_count"):
-                    if type(e.get(key)) is int and e[key] > 0:
-                        item[key] = e[key]
-                trouble.append(item)
-        if trouble:
-            out["engines_not_ok"] = trouble[:TOP]
-    windows = data.get("capture_windows") if isinstance(data.get("capture_windows"), list) else []
-    if windows:
-        out["capture"] = [{"node": _text(w.get("node_name"), 60), "started": _text(w.get("started"), 40),
-                           "finished": _text(w.get("finished"), 40), "clock": _text(w.get("clock_domain"), 30)}
-                          for w in windows[:4] if isinstance(w, dict)]
+    out = {"status": _text(data.get("overall_status"), 30), "counts": {}}
+    for key, value in (("nodes", data.get("total_nodes")), ("pods", data.get("unique_pods")),
+                       ("pod_observations", data.get("pod_observations"))):
+        if type(value) is int:
+            out["counts"][key] = value
+    out["counts"].update({key: counts[key] for key in SUMMARY_COUNTS if type(counts.get(key)) is int})
+    diagnostics = data.get("diagnostic_counts") if isinstance(data.get("diagnostic_counts"), dict) else {}
+    if any(type(v) is int and v for v in diagnostics.values()):
+        out["diagnostics"] = {k: v for k, v in diagnostics.items() if type(v) is int and v}
+    nodes = data.get("nodes") if isinstance(data.get("nodes"), list) else []
+    if nodes:
+        out["capture"] = [{"node": _text(n.get("node_name"), 60), "policy": _text(n.get("capture_policy"), 40),
+                           "kernel": _text(n.get("kernel_release"), 60), "pods": n.get("pod_count"),
+                           "processes": n.get("process_count"), "started": _text(n.get("capture_started_at"), 40),
+                           "finished": _text(n.get("capture_ended_at"), 40)}
+                          for n in nodes[:4] if isinstance(n, dict)]
     return out
 
 
@@ -263,104 +321,55 @@ def _pod(data, section):
     pod = data.get("pod") if isinstance(data.get("pod"), dict) else {}
     out = {"pod": {"label": pod_label(pod) or _text(pod.get("pod_uid"), 64), "uid": _text(pod.get("pod_uid"), 64),
                    "state": _text(pod.get("state"), 40), "dumps": pod.get("target_dump_count"),
-                   "node": _text(pod.get("node_name"), 60)}}
+                   "node": _text(pod.get("node_name"), 60), "ip": _text(pod.get("pod_ip"), 60)}}
     sections = [s for s in str(section).split(",") if s in POD_LISTS] if section else []
     out["section"] = ",".join(sections) if sections else None
-    keys = [k for s in sections for k in POD_LISTS[s]] if sections else list(ALL_POD_LISTS)
-    out["lists"] = _lists(data, keys)
-    if not sections:
-        for key in ("goroutines_total", "code_units_total"):
-            if type(data.get(key)) is int:
-                out["lists"][key] = data[key]
+    out["lists"] = _lists(data, list(ALL_POD_LISTS))  # every list counted, whatever is shown
     if not sections or "net" in sections:
-        relations = data.get("relations") if isinstance(data.get("relations"), list) else []
+        relations = data.get("peer_relations") if isinstance(data.get("peer_relations"), list) else []
         if relations:
             own = out["pod"]["uid"]
             peers = []
             for rel in relations:
                 if not isinstance(rel, dict):
                     continue
-                src_is_me = own and rel.get("src_pod_uid") == own
-                side = "dst_" if src_is_me or not own else "src_"
+                side = "dst_" if not own or rel.get("src_pod_uid") == own else "src_"
                 peers.append(pod_label(rel, side) or _text(rel.get(side + "endpoint"), 60) or "(상대 미상)")
             out["peers"] = _count(peers)
-        sockets = data.get("sockets") if isinstance(data.get("sockets"), list) else []
-        if sockets:
-            out["socket_protocols"] = _count(_text(s.get("protocol"), 20) for s in sockets if isinstance(s, dict))
     if not sections or "tree" in sections:
-        procs = data.get("processes") if isinstance(data.get("processes"), list) else []
-        comms = [_text((p.get("process") or {}).get("comm"), 40) for p in procs if isinstance(p, dict)]
-        if comms:
-            out["comms"] = _count(comms)
-    if not sections or "drift" in sections:
-        drift = data.get("drift_files") if isinstance(data.get("drift_files"), list) else []
-        if drift:
-            out["drift_kinds"] = _count(_text(d.get("drift_kind"), 40) for d in drift if isinstance(d, dict))
-    if not sections or "boundary" in sections:
-        for key in ("capture_window_start", "capture_window_end", "clock_domain"):
-            if _text(data.get(key)):
-                out.setdefault("boundary", {})[key] = _text(data.get(key), 40)
+        procs = [p for p in data.get("processes") or [] if isinstance(p, dict)]
+        if procs:
+            out["comms"] = _count(_text(p.get("comm"), 40) for p in procs)
+            flagged = [p for p in procs if process_flags(p)]
+            if flagged:
+                out["flagged"] = [{"pid": p.get("host_pid"), "comm": _text(p.get("comm"), 40),
+                                   "flags": process_flags(p)} for p in flagged[:TOP]]
+    for section_name, key, field in (("drift", "drift_files", "drift_kind"), ("activities", "activities", "verb"),
+                                     ("secrets", "secrets", "secret_kind"), ("sessions", "sessions", "protocol"),
+                                     ("host-access", "host_accesses", "access_kind")):
+        if section_name in sections or (not sections and key == "drift_files"):
+            rows = [r for r in data.get(key) or [] if isinstance(r, dict)]
+            if rows:
+                out[key + "_kinds"] = _count(_text(r.get(field), 40) for r in rows)
     return out
 
 
-def technique_label(row) -> str | None:
-    """T1036.005 Match Legitimate Name, from an attack row."""
-    tech = row.get("technique") if isinstance(row, dict) else None
-    if not isinstance(tech, dict):
-        return _text(row.get("technique_id"), 20) if isinstance(row, dict) else None
-    return " ".join(t for t in (_text(tech.get("id"), 20), _text(tech.get("name"), 60)) if t) or None
-
-
-def _attack(rows):
-    out = {"total": len(rows)}
-    groups = {}
-    statuses = [_text(r.get("status"), 30) for r in rows if isinstance(r, dict)]
-    if any(statuses):
-        groups["status"] = _count(statuses)
-    techniques = [technique_label(r) for r in rows if isinstance(r, dict)]
-    if any(techniques):
-        groups["technique"] = _count(techniques)
-    if groups:
-        out["groups"] = groups
-    if rows:
-        out["by_pod"] = _rows_by_pod(rows, "attack")
-    return out
-
-
-def _between(data):
-    relations = data.get("relations") if isinstance(data.get("relations"), list) else []
-    out = {"total": len(relations)}
-    kinds = [_text(r.get("relation_kind"), 40) for r in relations if isinstance(r, dict)]
-    if kinds:
-        out["groups"] = {"relation_kind": _count(kinds)}
-        flows = [_text(r.get("flow_category"), 40) for r in relations if isinstance(r, dict)]
-        if any(flows):
-            out["groups"]["flow_category"] = _count(flows)
-    for key in ("no_cross_link_nodes", "no_cross_link_pods"):
-        if isinstance(data.get(key), list):
-            out[key] = len(data[key])
-    if type(data.get("hidden_infra_count")) is int:
-        out["hidden_infra"] = data["hidden_infra_count"]
-    return out
+def _code_unit(data):
+    unit = data.get("unit") if isinstance(data.get("unit"), dict) else {}
+    return {"function": _text(unit.get("name"), 120), "process": _text(unit.get("comm"), 40),
+            "pid": unit.get("host_pid"), "pod": pod_label(unit), "dialect": _text(unit.get("dialect"), 20),
+            "status": _text(data.get("status"), 30), "instructions": data.get("instruction_count"),
+            "pseudocode_lines": data.get("pseudocode_lines"), "calls": data.get("call_count"),
+            "literals": data.get("literal_count"), "callers": data.get("incoming")}
 
 
 def _nodes(rows):
     out = {"total": len(rows)}
-    for key, label in (("pod_count", "pods"), ("process_count", "processes"), ("poddump_count", "poddumps")):
+    for key, label in (("pod_count", "pods"), ("process_count", "processes"), ("input_count", "inputs"),
+                       ("activity_count", "activities")):
         values = [r.get(key) for r in rows if isinstance(r, dict) and type(r.get(key)) is int]
         if values:
             out[label] = sum(values)
-    return out
-
-
-def _diff(data):
-    pairs = data.get("pairs") if isinstance(data.get("pairs"), list) else []
-    out = {"total": len(pairs), "mode": _text(data.get("mode"), 30)}
-    if isinstance(data.get("unmatched_groups"), list):
-        out["unmatched_groups"] = len(data["unmatched_groups"])
-    diffs = [p.get("total_differences") for p in pairs if isinstance(p, dict) and type(p.get("total_differences")) is int]
-    if diffs:
-        out["differences"] = sum(diffs)
     return out
 
 

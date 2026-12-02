@@ -36,26 +36,33 @@ DRIFT = ([{"drift_id": f"drift:{n}", "node_name": "worker-1", "pod_uid": "uid-vi
          + [{"drift_id": f"drift:u{n}", "node_name": "worker-1", "pod_uid": None, "pod_name": None, "pod_namespace": None,
              "host_pid": None, "comm": None, "drift_kind": "unlinked_artifact", "backing_source": "dcache",
              "path": f"/var/tmp/y{n}", "unlinked": True, "is_executable": False, "preview_text": None} for n in range(6)])
-SUMMARY = {"run_id": "r", "overall_status": "complete", "schema_version": 9, "node_name": "worker-1", "boot_id": "b",
-           "kernel_release": "6.8", "is_cluster": False, "started_at": "s", "ended_at": "e",
-           "capture_windows": [{"node_name": "worker-1", "started": "02:45:39", "finished": "02:46:01"}],
-           "counts": {"nodes": 1, "inputs": 4, "processes": 171, "core_processes": 7, "kernel_only_processes": 164,
-                      "pods": 27, "sockets": 344, "horizontal_relations": 5, "cross_layer_chains": 2, "secrets": 71,
-                      "session_buffers": 13, "runtime_requests": 0, "drift_files": 16, "carved_artifacts": 0,
-                      "code_units": 1546, "runtime_objects": 3867, "goroutines": 40, "diagnostics": 3},
-           "engines": [{"engine_name": "kernel", "status": "ok", "error_count": 0, "warning_count": 0}]}
-DOSSIER = {"pod": PODS[-1], "capture_window_start": "02:45:39", "capture_window_end": "02:46:01", "clock_domain": "boot",
-           "processes": [{"process": {"host_pid": 4000 + n, "comm": "python3", "match_status": "core"},
-                          "exe_path": "/usr/bin/python3", "cmdline": ["python3", "-c", "x" * 200], "environ": []} for n in range(30)],
-           "relations": [{"relation_id": f"rel:{n}", "relation_kind": "tcp_established", "src_pod_uid": "uid-victim",
-                          "src_pod_name": "t1190-victim", "src_pod_namespace": "attack-lab",
-                          "dst_pod_uid": "uid-helper", "dst_pod_name": "t1190-helper", "dst_pod_namespace": "attack-lab",
-                          "dst_endpoint": "10.0.0.5:8080", "basis": {"why": "y" * 300}} for n in range(40)],
-           "sockets": [{"node_name": "worker-1", "sock_address": f"0x{n}", "protocol": "TCP", "state": "ESTABLISHED",
+# RunSummaryView under RRUDROK_JSON_PROFILE=rr-agent (rrudrok 27204e2, Schema v13).
+SUMMARY = {"run_id": "r", "schema_version": 13, "tool_version": "1.0.1", "mode": "cluster", "overall_status": "complete",
+           "view_state": "complete", "total_nodes": 1, "total_pods": 30, "unique_pods": 27, "pod_observations": 30,
+           "total_processes": 171, "total_activities": 90,
+           "counts": {"nodes": 1, "pods": 27, "pod_observations": 30, "inputs": 4, "processes": 171, "sockets": 344,
+                      "peer_relations": 5, "sessions": 13, "secrets": 71, "drift_files": 16, "host_accesses": 40,
+                      "indicators": 9, "activities": 90, "code_units": 1546, "goroutines": 40, "runtime_objects": 3867,
+                      "carved_artifacts": 0, "data_buffers": 3, "conntrack": 12},
+           "diagnostic_counts": {"info": 0, "warning": 2, "error": 0},
+           "nodes": [{"node_name": "worker-1", "kernel_release": "6.8.0", "capture_policy": "kernel-focused",
+                      "pod_count": 27, "process_count": 171, "capture_started_at": None, "capture_ended_at": None}],
+           "summary_json": {"activities": 90}}
+# PodCaseView: the whole dossier (rrudrok 27204e2 has no `pod --section`).
+DOSSIER = {"pod": PODS[-1],
+           "processes": [{"host_pid": 4000 + n, "ppid": 1, "comm": "python3", "lifecycle": "live",
+                          "exe_path": "/usr/bin/python3", "argv": ["python3", "-c", "x" * 200], "environ": [],
+                          "spoofed_comm": n == 3, "pod_uid": "uid-victim", "pod_name": "t1190-victim",
+                          "pod_namespace": "attack-lab"} for n in range(30)],
+           "peer_relations": [{"relation_id": f"rel:{n}", "relation_kind": "direct_tcp_5tuple", "src_pod_uid": "uid-victim",
+                               "src_pod_name": "t1190-victim", "src_pod_namespace": "attack-lab",
+                               "dst_pod_uid": "uid-helper", "dst_pod_name": "t1190-helper", "dst_pod_namespace": "attack-lab",
+                               "dst_endpoint": "10.0.0.5:8080", "protocol": "tcp", "basis": {"why": "y" * 300}} for n in range(40)],
+           "sockets": [{"node_id": "worker-1", "sock_addr": f"0x{n}", "protocol": "TCP", "state": "ESTABLISHED",
                         "src_ip": "10.0.0.9", "src_port": 40000 + n, "dst_ip": "10.0.0.5", "dst_port": 8080,
-                        "owner_pids": [4000]} for n in range(20)],
-           "timewait_sockets": [], "chains": [], "secrets": [], "sessions": [], "drift_files": DRIFT[:10],
-           "evidence_gaps": [{"code": "NO_WIRE", "severity": "info", "message": "wire not captured"}]}
+                        "owners": [{"host_pid": 4000, "comm": "python3"}]} for n in range(20)],
+           "sessions": [], "secrets": [], "drift_files": DRIFT[:10], "host_accesses": [], "activities": [],
+           "replica_differences": []}
 
 
 class RrudrokJSON:
@@ -72,9 +79,6 @@ class RrudrokJSON:
         elif view == "summary":
             return SUMMARY
         elif view == "pod":
-            section = kwargs.get("section")
-            if section == "net":
-                return {k: DOSSIER[k] for k in ("pod", "relations", "sockets", "timewait_sockets")}
             return DOSSIER
         else:
             rows = []
@@ -147,9 +151,11 @@ class ScreenTests(unittest.TestCase):
     def test_summary_shows_counts_not_metadata(self):
         text = render_result(self.get("summary"))
         self.assertIn("분석 상태: complete", text)
-        self.assertIn("노드 1 · 파드 27 · 프로세스 171 · 코어 덤프 프로세스 7 · 커널에서만 본 프로세스 164", text)
-        self.assertIn("비밀정보 71 · 세션 버퍼 13 · Go HTTP 요청 0", text)
-        self.assertIn("변조 흔적 16", text)
+        self.assertIn("노드 1 · 파드 27 · 파드 관측 30 · 프로세스 171", text)
+        self.assertIn("비밀정보 71 · 변조 흔적 16 · 호스트 접근 40 · 지표 9", text)
+        self.assertIn("행위 90 · 코드(함수) 1546", text)
+        self.assertIn("분석 진단: 경고 2", text)
+        self.assertIn("노드 worker-1 · 6.8.0 · 수집 정책 kernel-focused · 파드 27 · 프로세스 171", text)
         self.assertNotIn("schema_version", text)
 
     def test_pod_dossier_is_never_a_byte_count(self):
@@ -158,16 +164,19 @@ class ScreenTests(unittest.TestCase):
         envelope = result["evidence"]
         self.assertNotIn("partial_json_preview", json.dumps(envelope["data"]))
         self.assertLessEqual(len(json.dumps(envelope, ensure_ascii=False).encode()), 13000)
+        self.assertNotIn("pod", self.cli.calls[-1][1].get("section") or "")
         text = render_result(result)
         self.assertIn("파드 attack-lab/t1190-victim · target · Pod 덤프 3", text)
         self.assertIn("[전체 개요] 프로세스 30 · 통신 관계 40 · 소켓 20", text)
         self.assertIn("통신 상대: attack-lab/t1190-helper 40", text)
+        self.assertIn("눈에 띄는 프로세스: pid 4003 python3(이름 위장)", text)
         net = render_result(self.get("pod", pod="uid-victim", section="net"))
-        self.assertIn("[통신] 통신 관계 40 · 소켓 20 · TIME_WAIT 소켓 0", net)
-        self.assertIn("1. tcp_established · attack-lab/t1190-victim → attack-lab/t1190-helper", net)
+        self.assertIn("[통신] 이 파드 전체: 프로세스 30 · 통신 관계 40 · 소켓 20", net)
+        self.assertIn("1. direct_tcp_5tuple · attack-lab/t1190-victim → attack-lab/t1190-helper", net)
         self.assertIn("전체 60건 중 10건 표시", net)
+        self.assertNotIn("python3 · /usr/bin/python3", net)  # the net section shows no processes
         net = render_result(self.get("pod", pod="uid-victim", section="net", limit=10))
-        self.assertIn("10. tcp_established", net)
+        self.assertIn("10. direct_tcp_5tuple", net)
 
     def test_several_screens_number_rows_continuously(self):
         pods = self.get("pods")["evidence"]
