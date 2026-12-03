@@ -274,7 +274,8 @@ class RouterEvaluationTests(unittest.TestCase):
         self.assertFalse(m({"target": {"case": "manual"}}, {"mentions": {"case": "manual"}}))
 
     def test_result_questions_are_scored_after_the_tool_choice(self):
-        routed = '{"understood":"변조 조회","scope":"project","route":"query","action":null,"refs":[],"mentions":{},"ask_back":null}'
+        routed = ('{"understood":"변조 조회","scope":"project","route":"query","action":null,'
+                  '"refs":[],"mentions":{},"ask_back":null,"mode":"codeact","view":"summary"}')
 
         class Model:
             last_stats = None
@@ -300,9 +301,10 @@ class RouterEvaluationTests(unittest.TestCase):
         self.assertEqual(rows[0]["plan"]["screens"], [{"view": "drift"}])
         self.assertEqual(rows[1]["actual"]["view"], "none")  # two screens: no single view
         self.assertEqual(rows[2]["actual"]["need"], "investigate")
-        self.assertIn("plan_error", rows[3])                  # broken plan: recorded as the CodeAct fallback,
-        self.assertEqual(rows[3]["actual"]["mode"], "codeact")
-        self.assertFalse(rows[3]["exact_match"])              # but never scored as right
+        self.assertIn("plan_error", rows[3])
+        self.assertIsNone(rows[3]["actual"]["mode"])
+        self.assertTrue(rows[3]["ask_back"])
+        self.assertFalse(rows[3]["exact_match"])
         self.assertEqual(metrics["plan_errors"], 1)
         self.assertEqual(metrics["picker_calls"], 4)
         self.assertEqual(rows[0]["ollama"]["prompt_eval_count"], 10)

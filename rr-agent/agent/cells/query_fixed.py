@@ -4,6 +4,7 @@ import re
 
 from mcp_server.rrudrok_cli import GLOBAL_FILTERS
 
+from ..evidence import semantic_selector
 from ..manual import SELECTORS
 from ..resolve import pod_scope
 from ..router import VIEWS, RouteDecision, safe_text
@@ -11,7 +12,6 @@ from ..router import VIEWS, RouteDecision, safe_text
 FIXED_SELECTORS = (*SELECTORS, "process_comm", "pid", "where", "group_by")
 _COUNTABLE_VIEWS = frozenset({"activities", "between", "conntrack", "drift", "files", "open-files",
                              "processes", "sessions", "sockets", "timeline"})
-_PRESENTATION_KEYS = frozenset({"run_id", "view", "limit", "offset", "fields"})
 _PID_END = r"(?=$|[\s`?!,)]|\.(?![0-9])|(?:에서|으로|에게|부터|까지|번|의|와|과|을|를|이|가|은|는|도|만)(?=$|[\s?!.,)]))"
 _PID_LABELS = (
     re.compile(rf"(?<![\w-])(?:host\s+)?pid\b\s*[:=]?\s*`?([1-9][0-9]{{0,9}}){_PID_END}", re.I),
@@ -25,14 +25,10 @@ _OWNER = re.compile(
 )
 
 
-def _answer_selector(fields):
-    return {key: value for key, value in fields.items() if key not in _PRESENTATION_KEYS}
-
-
 def expected_check(role, args):
     """Keep the requested scope independently of the returned evidence."""
     return {"role": role, "run_id": args["run_id"], "view": args["view"],
-            "selector": deepcopy(_answer_selector(args)), "status": "not_run",
+            "selector": deepcopy(semantic_selector(args)), "status": "not_run",
             "evidence_id": None, "complete": None, "count": None}
 
 
@@ -55,7 +51,7 @@ def checked_rows(check, result):
     run_id, view = env.get("run_id"), env.get("view")
     if (isinstance(run_id, str) and run_id != check["run_id"]
             or isinstance(view, str) and view != check["view"]
-            or isinstance(selector, dict) and _answer_selector(selector) != check["selector"]
+            or isinstance(selector, dict) and semantic_selector(selector) != check["selector"]
             or scope is not None and (not isinstance(scope, dict) or scope.get("unscoped_pod")
                                       or scope.get("whole_run") and check["selector"].get("pod"))):
         # The answer layer uses the rejected ID only to exclude the mismatched

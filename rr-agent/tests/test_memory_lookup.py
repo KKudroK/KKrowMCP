@@ -1,21 +1,25 @@
+import hashlib
 import json
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from agent import InvestigationAgent
 from agent.cells.lookup import contextual_endpoint, plan
 from agent.cells.query import ground
 from agent.cells.query_fixed import checked_rows, expected_check, run_screens
+from agent.router import user_message
 from mcp_server.rrudrok_cli import RrudrokCLI
-from tests.test_answer import route
+from mcp_server.server import create_server
+from tests.test_mcp import FakeFastMCP
 
 
 def observed(args, rows, *, matched=None, status="ok", partial=False):
     count = len(rows) if matched is None else matched
+    identity = hashlib.sha256(json.dumps([args, rows, count], sort_keys=True).encode()).hexdigest()[:16]
     return {"status": status, "matched": count, "complete": not partial,
-            "evidence": {"id": "E-a0b1c2d3e4f56789", "view": args["view"], "run_id": args["run_id"],
+            "evidence": {"id": f"E-{identity}", "view": args["view"], "run_id": args["run_id"],
                          "data": rows, "selector": args, "digest": {"total": count, "partial": partial}}}
 
 
@@ -26,16 +30,33 @@ class MemoryLookupTests(unittest.TestCase):
         self.model = Mock()
         self.agent = InvestigationAgent(self.service, model_client=self.model)
         self.agent.handle("/use collection-east-s2")
+        self.model.chat.assert_not_called()
+        self.agent.state["catalog"].update(cases=[], runs=[])
+
+    def ask_query(self, question, *screens, need="show"):
+        self.model.chat.reset_mock()
+        routing = json.dumps({"understood": question, "scope": "project", "route": "query",
+                              "action": None, "refs": [], "mentions": {}, "ask_back": None}, ensure_ascii=False)
+        self.model.chat.side_effect = [routing, json.dumps({"screens": screens, "need": need})]
+        result = self.agent.handle(question)
+        self.assertEqual(self.model.chat.call_count, 2)
+        router, picker = [call.args[0] for call in self.model.chat.call_args_list]
+        self.assertTrue(router[-1]["content"].endswith(user_message(question)))
+        self.assertIn("[메모]", router[-1]["content"])
+        self.assertEqual(picker[:-1], [*router, {"role": "assistant", "content": routing}])
+        self.assertIn("[도구 고르기]", picker[-1]["content"])
+        return result
 
     def test_path_is_data_and_registered_commands_still_work(self):
         self.service.call.side_effect = lambda name, args: observed(args, [{"path": "/opt/app/worker"}])
-        result = self.agent.handle("/opt/app 변조 흔적 보여 주세요")
+        result = self.ask_query("/opt/app 변조 흔적 보여 주세요", {"view": "drift"})
         self.assertEqual(result["status"], "ok")
         self.assertEqual(self.service.call.call_args.args[1]["query"], "/opt/app")
+        self.model.chat.reset_mock()
         self.assertEqual(self.agent.handle("/typo")["status"], "clarification")
         self.model.chat.assert_not_called()
 
-    def test_explicit_process_lifecycle_and_name_requests_do_not_call_the_model(self):
+    def test_routed_process_lifecycle_and_name_requests_keep_typed_conditions(self):
         cases = (
             ("종료된 프로세스 보여 줘", {"kind": "exited_slab"}),
             ("끝난 프로세스 있어?", {"kind": "exited_slab"}),
@@ -51,12 +72,11 @@ class MemoryLookupTests(unittest.TestCase):
         for question, expected in cases:
             with self.subTest(question=question):
                 self.service.call.reset_mock()
-                result = self.agent.handle(question)
+                result = self.ask_query(question, {"view": "processes"})
                 self.assertEqual(result["status"], "ok")
                 name, args = self.service.call.call_args.args
                 self.assertEqual((name, args["view"]), ("get_result", "processes"))
                 self.assertEqual({key: args[key] for key in ("kind", "query") if key in args}, expected)
-                self.model.chat.assert_not_called()
 
     def test_process_fast_path_leaves_negations_compounds_and_noise_to_the_router(self):
         for question in ("종료된 프로세스 말고 실행 중인 curl 프로세스 보여 줘",
@@ -71,20 +91,18 @@ class MemoryLookupTests(unittest.TestCase):
         self.service.call.side_effect = lambda name, args: observed(args, [{"dst_ip": "192.0.2.21", "owners": [
             {"comm": "queue-worker", "host_pid": 381}, {"comm": "queue-worker", "host_pid": 419},
         ]}])
-        result = self.agent.handle("192.0.2.21에 접속한 프로세스 전부 보여 줘")
+        result = self.ask_query("192.0.2.21에 접속한 프로세스 전부 보여 줘", {"view": "sockets"})
         self.assertIn("queue-worker", result["message"])
         name, args = self.service.call.call_args.args
         self.assertEqual((name, args["view"], args["where"]), ("find_rows", "sockets", {"dst_ip": "192.0.2.21"}))
-        self.model.chat.assert_not_called()
 
     def test_conntrack_does_not_become_an_http_request(self):
         self.service.call.side_effect = lambda name, args: observed(args, [] if args["view"] == "sessions" else [
             {"orig_src_ip": "10.2.0.15", "orig_dst_ip": "192.0.2.21", "protocol": "tcp"}])
-        result = self.agent.handle("192.0.2.21로 보낸 http 요청 보여 줘")
+        result = self.ask_query("192.0.2.21로 보낸 http 요청 보여 줘", {"view": "sessions"})
         self.assertIn("TCP 연결 흔적으로 HTTP 요청이나 전송을 확인할 수 없습니다", result["message"])
         self.assertEqual([call.args[1]["view"] for call in self.service.call.call_args_list], ["sessions", "conntrack"])
         self.assertEqual(self.service.call.call_args_list[0].args[1]["where"]["remote_ip"], "192.0.2.21")
-        self.model.chat.assert_not_called()
 
     def test_process_existence_keeps_ownerless_connections_separate(self):
         def response(name, args):
@@ -93,9 +111,28 @@ class MemoryLookupTests(unittest.TestCase):
             return observed(args, rows)
 
         self.service.call.side_effect = response
-        result = self.agent.handle("192.0.2.21에 접속한 프로세스 있어?")
+        result = self.ask_query("192.0.2.21에 접속한 프로세스 있어?", {"view": "sockets"})
         self.assertIn("프로세스 소유자를 지정할 수 없습니다", result["message"])
         self.assertEqual([call.args[1]["view"] for call in self.service.call.call_args_list], ["sockets", "conntrack"])
+
+    def test_literal_endpoint_lookup_requires_a_compatible_picked_view(self):
+        self.service.call.side_effect = lambda name, args: observed(args, [])
+        self.ask_query("192.0.2.21에 접속한 프로세스 있어?", {"view": "nodes"})
+        self.assertTrue(self.service.call.call_args_list)
+        for call in self.service.call.call_args_list:
+            name, args = call.args
+            self.assertEqual(name, "get_result")
+            self.assertNotIn(args["view"], {"sockets", "conntrack"})
+            self.assertNotIn("where", args)
+
+    def test_offline_explicit_lookup_still_uses_the_local_parser(self):
+        offline = InvestigationAgent(self.service, offline=True, model_client=self.model)
+        offline.handle("/use collection-east-s2")
+        self.service.call.side_effect = lambda name, args: observed(args, [])
+        result = offline.handle("종료된 프로세스 보여 줘")
+        self.assertEqual(result["status"], "ok")
+        name, args = self.service.call.call_args.args
+        self.assertEqual((name, args["view"], args["kind"]), ("get_result", "processes", "exited_slab"))
         self.model.chat.assert_not_called()
 
     def test_routed_socket_owner_uses_exact_previous_process_and_current_run(self):
@@ -208,6 +245,31 @@ class MemoryLookupTests(unittest.TestCase):
         native["evidence"]["truncated"] = True
         self.assertEqual(checked_rows(expected_check("view", args), native)["count"], 35)
 
+    def test_mcp_default_detail_does_not_change_answer_scope(self):
+        args = {"run_id": "collection-east-s2", "view": "files", "option": ["unlinked"]}
+        self.service.call.side_effect = lambda name, selector: observed(
+            selector, [{"path": "/tmp/worker.log"}])
+        with patch("mcp_server.server._load_fastmcp", return_value=FakeFastMCP):
+            server = create_server(self.service, capability="test")
+        result = server.tools["get_result"](**args)
+        envelope = result["evidence"]
+        self.assertIs(envelope["selector"]["detail"], False)
+
+        expected = expected_check("view", args)
+        check = checked_rows(expected, result)
+        self.assertEqual((check["status"], check["complete"], check["count"]), ("ok", True, 1))
+        assessed = self.agent.answer.assess({**result, "answer_checks": [check]})
+        self.assertEqual(assessed["answer_findings"][0]["state"], "observed")
+        self.assertIs(assessed["evidence"]["selector"]["detail"], False)
+
+        for changed in ({"detail": True}, {"detail": 0}, {"detail": "false"}, {"pod": "wrong-pod"}):
+            with self.subTest(changed=changed):
+                wrong = {**result, "evidence": {**envelope, "selector": {**envelope["selector"], **changed}}}
+                self.assertEqual(checked_rows(expected, wrong)["status"], "scope_mismatch")
+                assessed = self.agent.answer.assess({**wrong, "answer_checks": [check]})
+                self.assertEqual(assessed["status"], "unverified")
+                self.assertEqual(assessed["evidence"], [])
+
     def test_routed_pod_owner_uses_single_usable_observation_and_keeps_timewait(self):
         pods = [{"uid": "pod-a", "label": "shop/checkout-worker", "state": "dead", "node": "control-plane"},
                 {"uid": "pod-a", "label": "shop/checkout-worker", "state": "target",
@@ -227,13 +289,12 @@ class MemoryLookupTests(unittest.TestCase):
             return {"status": "ok"}
 
         self.service.call.side_effect = response
-        self.model.chat.side_effect = [route(view="none"),
-                                      json.dumps({"need": "investigate", "screens": [{"view": "sockets"}]})]
-        result = self.agent.handle("checkout-worker의 파드 IP에서 169.254.169.254로 연결된 흔적이 있어? 소유 프로세스까지 확인할 수 있어?")
+        result = self.ask_query(
+            "checkout-worker의 파드 IP에서 169.254.169.254로 연결된 흔적이 있어? 소유 프로세스까지 확인할 수 있어?",
+            {"view": "sockets"}, need="investigate")
         self.assertEqual(result["status"], "ok")
         self.assertIn("TIME_WAIT", result["message"])
         self.assertIn("해당 파드의 소유 프로세스는 확인되지 않았습니다", result["message"])
-        self.assertEqual(self.model.chat.call_count, 2)
         self.assertEqual(sum(c.args[0] == "list_pods" for c in self.service.call.call_args_list), 1)
         reads = [c.args[1] for c in self.service.call.call_args_list if c.args[0] == "find_rows"]
         self.assertEqual([r["view"] for r in reads], ["sockets", "conntrack"])
@@ -313,16 +374,19 @@ class MemoryLookupTests(unittest.TestCase):
 
     def test_partial_syntax_http_and_file_queries_carry_the_same_target(self):
         self.service.call.side_effect = lambda name, args: observed(args, [], status="limited", partial=True)
-        response = self.agent.handle("/v2/upload로 보낸 HTTP 요청 내용 보여 줘")
+        response = self.ask_query("/v2/upload로 보낸 HTTP 요청 내용 보여 줘", {"view": "sessions"})
         self.assertEqual(response["status"], "limited")
         self.assertEqual(self.service.call.call_args.args[1]["where"]["path_or_uri"], "/v2/upload")
         self.service.call.reset_mock()
         self.service.call.side_effect = lambda name, args: observed(args, [])
-        self.agent.handle("/run/app/cache에 쓴 파일 기록 보여 줘")
+        result = self.ask_query("/run/app/cache에 쓴 파일 기록 보여 줘", {"view": "files"}, {"view": "activities"})
+        self.assertEqual(result["status"], "ok")
         calls = [call.args[1] for call in self.service.call.call_args_list]
-        self.assertEqual([(args["view"], args["query"]) for args in calls],
-                         [("activities", "/run/app/cache"), ("files", "/run/app/cache")])
-        self.assertEqual(calls[0]["kind"], "write")
+        self.assertEqual([args["view"] for args in calls], ["files", "activities"])
+        target = {"op": "eq", "value": "/run/app/cache"}
+        self.assertEqual(calls[0]["where"], {"path": target})
+        self.assertEqual(calls[1]["where"], {"object_label": target, "verb": {"op": "eq", "value": "write"}})
+        self.assertEqual(calls[1]["kind"], "write")
 
     def test_comparison_does_not_switch_the_current_run_or_match_other_family(self):
         def response(name, args):
@@ -336,13 +400,13 @@ class MemoryLookupTests(unittest.TestCase):
             result["evidence"]["id"] = "E-a0b1c2d3e4f56789" if current else "E-0123456789abcdef"
             return result
 
+        self.agent.state["catalog"]["runs"] = None
         self.service.call.side_effect = response
-        result = self.agent.handle("노드 간 통신 관계 보여 줘 (S0과 비교)")
+        result = self.ask_query("노드 간 통신 관계 보여 줘 (S0과 비교)", {"view": "between"})
         self.assertIn("2 → 5건", result["message"])
         self.assertEqual([(item["run_id"], item["view"], item["count"]) for item in result["answer_checks"]],
                          [("collection-east-s0-a", "between", 2), ("collection-east-s2", "between", 5)])
         self.assertEqual(self.agent.state["run_id"], "collection-east-s2")
-        self.model.chat.assert_not_called()
 
     def test_fast_plan_does_not_accept_compound_or_unrelated_phrases(self):
         self.assertIsNone(plan("192.0.2.21에 연결한 다음 파일 삭제해"))

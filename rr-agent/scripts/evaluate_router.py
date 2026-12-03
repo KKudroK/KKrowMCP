@@ -10,8 +10,8 @@ tool choice then runs too, exactly as the agent runs it: it continues the
 router's conversation (same prefix, memo, question and the router's own
 answer) with the short [도구 고르기] request. Its plan fills ``need``, ``mode``,
 ``views`` and ``view`` (the one screen of a single-screen show, else "none").
-A plan the model breaks is recorded as the agent's CodeAct fallback but never
-scored as correct, and is counted under ``plan_errors``.
+A malformed screen plan is recorded as a clarification and counts under
+``plan_errors``.
 """
 from __future__ import annotations
 
@@ -74,8 +74,9 @@ def evaluate(router, corpus, *, threshold):
             stats = getattr(model, "last_stats", None)
             if isinstance(stats, dict):
                 row["ollama"] = {k: stats.get(k) for k in _STATS}
-            if (decision.route == "query" and decision.mode != "codeact" and decision.view not in VIEWS
-                    and model is not None and not getattr(router, "offline", False)):
+            asked_back = decision.confidence < threshold or bool(decision.ask_back)
+            offline = getattr(router, "offline", False)
+            if decision.route == "query" and not asked_back and model is not None and not offline:
                 turn = getattr(router, "last_turn", None)
                 base = turn["messages"] if turn else router.messages(entry["question"], state)
                 model.last_stats = None
@@ -86,16 +87,14 @@ def evaluate(router, corpus, *, threshold):
                                   view=views[0] if plan["mode"] == "fixed" and len(views) == 1 else "none")
                     row["plan"] = plan
                 except (ValueError, TypeError, KeyError) as exc:
-                    # The agent falls back to CodeAct; score what it would do.
-                    actual.update(need=None, mode="codeact", views=[], view="none")
+                    actual.update(need=None, mode=None, views=[], view="none")
+                    asked_back = True
                     row["plan_error"] = f"{type(exc).__name__}: {exc}"
                 picked = getattr(model, "last_stats", None)
                 if isinstance(picked, dict):
                     row["ollama_picker"] = {k: picked.get(k) for k in _STATS}
-            elif actual.get("view") in VIEWS:
-                actual["views"] = [actual["view"]]  # preselected (offline router)
-            asked_back = decision.confidence < threshold or bool(decision.ask_back)
-            # A broken plan is a model failure even when the fallback looks right.
+            elif offline and actual.get("view") in VIEWS:
+                actual["views"] = [actual["view"]]
             matched = _matches(actual, expected) and "plan_error" not in row
             # Route when labeled; scope-only questions (X/G) are judged by scope.
             key = "route" if "route" in expected else "scope"

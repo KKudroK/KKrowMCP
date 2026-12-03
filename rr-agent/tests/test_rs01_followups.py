@@ -16,7 +16,7 @@ from agent import InvestigationAgent
 from agent.cells import query_fixed
 from agent.router import RouteDecision
 from agent.screens import render_screen
-from tests.test_answer import FakeModel, FakeService, route
+from tests.test_answer import FakeModel, FakeService, pick, route
 
 
 def plan(*screens, need="show"):
@@ -139,7 +139,7 @@ class ErrorTextTests(unittest.TestCase):
         # "stratum-mock 파드가 누구랑 통신했어?": the model told the analyst to run kubectl on a memory dump.
         service = FakeService()
         service.errors["get_result"] = "rrudrok exited 1: Error: Specify the Pod once, as a selector or with --pod"
-        agent = self.agent([route(view="pods"),
+        agent = self.agent([route(), pick("pods"),
                             "파드 이름을 지정하지 않아 오류가 났습니다. `kubectl get pods -n stratum-mock`로 확인하세요."], service)
         agent.handle("/use drive-1")
         result = agent.handle("파드 목록")
@@ -147,12 +147,14 @@ class ErrorTextTests(unittest.TestCase):
         self.assertNotIn("kubectl", result["message"])
         self.assertIn("Specify the Pod once", result["message"])
 
-    def test_words_from_the_error_may_be_quoted(self):
+    def test_tool_error_includes_the_flag_named_by_rrudrok(self):
         service = FakeService()
         service.errors["get_result"] = "rrudrok exited 1: Error: Specify the Pod once, as a selector or with --pod"
-        agent = self.agent([route(view="pods"), "rrudrok가 파드를 한 번만 지정하라고(`--pod`) 거부했습니다."], service)
+        agent = self.agent([route(), pick("pods")], service)
         agent.handle("/use drive-1")
-        self.assertEqual(agent.handle("파드 목록")["answer_node"], "model")
+        result = agent.handle("파드 목록")
+        self.assertEqual(result["answer_node"], "fixed")
+        self.assertIn("--pod", result["message"])
 
 
 class RoutedConditionTests(unittest.TestCase):

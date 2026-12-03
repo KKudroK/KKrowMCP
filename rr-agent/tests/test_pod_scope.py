@@ -8,6 +8,10 @@ from tests.test_memo import Model, Service, decision
 from tests.test_query_codeact import code
 
 
+def show(*screens):
+    return json.dumps({"need": "show", "screens": list(screens)})
+
+
 class ScopeService(Service):
     def call(self, name, args):
         if name not in ("get_result", "find_rows"):
@@ -26,7 +30,12 @@ class PodScopeTests(unittest.TestCase):
         return agent, service
 
     def test_natural_pod_lookup_does_not_narrow_following_rs01_questions(self):
-        agent, service = self.make_agent(decision(view="pod", filters={"section": "activities"}))
+        agent, service = self.make_agent(
+            decision(), show({"view": "pod", "section": "activities"}),
+            decision(), show({"view": "sockets"}),
+            decision(), show({"view": "activities"}, {"view": "files"}),
+            decision(), show({"view": "drift"}),
+        )
         self.assertEqual(agent.handle("billing 파드 행위 기록 보여 줘")["status"], "ok")
         self.assertEqual(service.calls[-1][1]["pod"], "uid-billing")
         for question, views in (
@@ -42,8 +51,12 @@ class PodScopeTests(unittest.TestCase):
                 self.assertTrue(all("pod" not in args for args in scoped))
 
     def test_explicit_pin_survives_one_turn_entity_reference_and_broad_query(self):
-        agent, service = self.make_agent(decision(view="sessions", mentions={"pod": "billing"}),
-                                         decision(view="drift"))
+        agent, service = self.make_agent(
+            decision(mentions={"pod": "billing"}), show({"view": "sessions"}),
+            decision(), show({"view": "drift"}),
+            decision(), show({"view": "drift"}),
+            decision(), show({"view": "between"}),
+        )
         agent.handle("/pod lab/report-api")
         result = agent.handle("billing 파드 세션 전체 보여 줘")
         self.assertIn("이 질문에서 지정한 파드", result["message"])
@@ -68,7 +81,7 @@ class PodScopeTests(unittest.TestCase):
         self.assertNotIn("get_result", [name for name, _ in service.calls[start:]])
 
     def test_fast_fallback_is_visibly_run_wide_when_view_has_no_pod_filter(self):
-        agent, service = self.make_agent()
+        agent, service = self.make_agent(decision(), show({"view": "sockets"}))
         agent.handle("/pod lab/billing")
         result = agent.handle("169.254.169.254에 접속한 프로세스 있어?")
         self.assertEqual(service.calls[-2][1]["pod"], "uid-billing")
