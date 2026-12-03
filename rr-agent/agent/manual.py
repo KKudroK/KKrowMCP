@@ -1,10 +1,7 @@
 """Analyzer manual: what each route and each rrudrok screen does.
 
-One source for every prompt that has to choose a tool. The router and the
-result-analysis tool choice share one fixed prompt prefix with both manuals
-(route manual, view manual) and both rule sets, so the model server reads it
-once and reuses it; the per-turn memo comes after it. CodeAct reads the view
-manual too.
+The first planning call uses the route manual and a compact screen guide.
+Deferred screen selection and CodeAct use the detailed screen manual.
 
 Views follow rrudrok's own `show` commands (Schema v13, rrudrok 27204e2,
 `rrudrok show capabilities --json`). Only selectors that rr-agent passes to
@@ -134,7 +131,7 @@ OPTION_WORDS = {
         "cred": ("권한 변경", "권한이 바뀐", "자격증명이 다른", "cred-differs"),
     },
     "drift": {"unlinked": ("삭제된", "지워진", "unlinked")},
-    "files": {"unlinked": ("삭제된", "지워진", "지운", "삭제 파일", "unlinked"),
+    "files": {"unlinked": ("삭제된", "지워진", "지운", "삭제한 파일", "삭제 파일", "unlinked"),
               "cached": ("페이지 캐시", "캐시에", "캐시 파일", "cached-only")},
     "namespaces": {"host": ("호스트 네트워크", "hostnetwork", "host network", "host-only")},
     "bindings": {"socket": ("소켓", "socket")},
@@ -212,7 +209,7 @@ analyze (분석 실행) — 새 분석을 시작하거나 run 한 건의 진행�
 - start_analysis: 덤프를 새로 분석한다. 입력 검사 후 승인을 받고 시작하며 수 분 걸린다.
 - check_case: 분석 전에 입력 파일만 검사한다.
 - get_status: 선택된 run 한 건이 어디까지 됐는지 본다(진행 중·끝남·실패, 로그 끝부분). 예: 분석 끝났어?, 아직 돌아가? 분석에서 빠진 범위·오류를 묻는 질문은 query에서 summary 또는 diagnostics를 고른다.
-query (결과 조회) — 끝난 run의 결과를 읽는다. 보여 준 함수 한 개를 이어서 설명하는 요청만 action=explain_code. 새 조회 또는 여러 작업이 섞인 요청은 action=null로 [도구 고르기]에서 화면을 고른다.
+query (결과 조회) — 끝난 run의 결과를 읽는다. 보여 준 함수 한 개를 이어서 설명하는 요청만 action=explain_code. 새 조회 또는 여러 작업이 섞인 요청은 action=null로 조회 계획을 세운다.
 ioc (외부 평판) — 결과에서 공개 IP·도메인·해시를 추린다(extract_iocs). 외부 평판 조회를 분명히 요청할 때만 lookup_iocs(승인 필요). 원본 덤프나 파일은 보내지 않는다.
 report (보고서) — 보고서 파일을 명시적으로 요청할 때만 build_report(PDF/HTML). 만든 보고서 목록은 list_reports."""
 

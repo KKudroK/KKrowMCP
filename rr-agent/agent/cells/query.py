@@ -1,27 +1,4 @@
-"""결과 조회 칸: the model decides what the question needs, code runs it.
-
-The router only says "this is a result question". The tool choice continues
-the router's own conversation: same fixed prefix (both manuals, both rule
-sets, examples), the memo, the question and the router's answer as the model
-wrote it, then one short [도구 고르기] request.
-
-The model answers two things, in this order:
-- screens: 1-3 analyzer commands (rrudrok show screens) with optional selectors
-- need: show (the chosen screens, as they are, answer the question; also
-  several screens or a comparison screen such as diff/between) or
-  investigate (follow a target from one screen into another, or combine
-  values across screens to judge a reason or a ranking)
-
-Commands come first (11-30): what to look at is the easier choice, and
-investigate needs at least two commands to follow or combine. A plan with one
-command is shown as it is: "memfd 흔적 있어?" took CodeAct 5 minutes for an
-answer one screen gives (11-29 EC2). Code then runs show as fixed screens
-(no model writes their text) and investigate as CodeAct, with the screens and
-their digests as its starting point. Code never guesses the need from the
-question words.
-The prompt avoids the word 분석 for this choice: it is everywhere else in the
-Korean prompt, and a choice called 분석 drew every answer to it (11-28 EC2).
-"""
+"""Validate the router's read plan and pass observations to the answer stage."""
 from __future__ import annotations
 
 from ipaddress import IPv4Address, AddressValueError, ip_address
@@ -30,17 +7,20 @@ import re
 
 from mcp_server.rrudrok_cli import GLOBAL_FILTERS, OPTIONS, OPTION_LIMIT
 
-from ..manual import (KIND_WORDS, KINDS, MAX_SCREENS, NEEDS, OPTION_WORDS, POD_SECTIONS, QUERY_VIEWS,
-                      RELATED_QUERIES, REMOVED_SCREENS, SELECTORS, VIEW_WORDS, VIEWS)
+from ..manual import (KIND_WORDS, KINDS, MAX_SCREENS, NEEDS, OPTION_WORDS, PICK_RULES, POD_SECTIONS, QUERY_VIEWS,
+                      RELATED_QUERIES, REMOVED_SCREENS, SELECTORS, VIEW_MANUAL, VIEW_WORDS, VIEWS)
 from ..router import NO_VIEW, RouteDecision
 from .lookup import comm_prefix, process_selectors
 
 SHOW, INVESTIGATE = NEEDS
+EXPLAIN = "explain"
+_UNIFIED_NEEDS = (SHOW, EXPLAIN, INVESTIGATE)
+_READ_INTENTS = ("network_delivery", "deleted_files")
 _ALL_KINDS = sorted({kind for kinds in KINDS.values() for kind in kinds})
 _ALL_OPTIONS = sorted({option for options in OPTIONS.values() for option in options})
 
 
-def schema() -> dict:
+def schema(*, combined=True) -> dict:
     screen = {"type": "object", "additionalProperties": False, "required": ["view"],
               "properties": {"view": {"type": "string", "enum": list(VIEWS)},
                              "kind": {"type": "string", "enum": _ALL_KINDS},
@@ -48,10 +28,12 @@ def schema() -> dict:
                              "section": {"type": "string", "enum": list(POD_SECTIONS)},
                              "option": {"type": "array", "maxItems": OPTION_LIMIT,
                                         "items": {"type": "string", "enum": _ALL_OPTIONS}}}}
-    # Commands first, then the need: investigate is for two or more commands.
+    properties = {"screens": {"type": "array", "minItems": 1, "maxItems": MAX_SCREENS, "items": screen},
+                  "need": {"type": "string", "enum": list(_UNIFIED_NEEDS if combined else NEEDS)}}
+    if combined:
+        properties["intent"] = {"type": "string", "enum": list(_READ_INTENTS)}
     return {"type": "object", "additionalProperties": False, "required": ["screens", "need"],
-            "properties": {"screens": {"type": "array", "minItems": 1, "maxItems": MAX_SCREENS, "items": screen},
-                           "need": {"type": "string", "enum": list(NEEDS)}}}
+            "properties": properties}
 
 
 def _screen(item) -> dict:
@@ -79,13 +61,15 @@ def _screen(item) -> dict:
     return screen
 
 
-def parse_plan(raw: str) -> dict:
-    """Validate the model's choice; reject a broken plan instead of guessing."""
-    value = json.loads(raw)
-    if not isinstance(value, dict) or set(value) != {"need", "screens"}:
+def _parse_plan(value, *, combined) -> dict:
+    required = {"need", "screens"}
+    allowed = required | ({"intent"} if combined else set())
+    if not isinstance(value, dict) or not required <= value.keys() <= allowed:
         raise ValueError("Unexpected plan fields")
-    if value["need"] not in NEEDS:
+    if value["need"] not in (_UNIFIED_NEEDS if combined else NEEDS):
         raise ValueError("Invalid need")
+    if "intent" in value and value["intent"] not in _READ_INTENTS:
+        raise ValueError("Invalid read intent")
     if not isinstance(value["screens"], list) or not 1 <= len(value["screens"]) <= MAX_SCREENS:
         raise ValueError("Invalid screens")
     screens = []
@@ -94,11 +78,19 @@ def parse_plan(raw: str) -> dict:
         if screen not in screens:
             screens.append(screen)
     need = value["need"]
-    plan = {"need": need, "mode": "codeact" if need == INVESTIGATE else "fixed", "screens": screens}
-    if need == INVESTIGATE and len(screens) < 2:
+    mode = "fixed" if need == SHOW else "evidence" if combined else "codeact"
+    plan = {"need": need, "mode": mode, "screens": screens}
+    if "intent" in value:
+        plan["intent"] = value["intent"]
+    if not combined and need == INVESTIGATE and len(screens) < 2:
         # One command has nothing to follow or combine: show it as it is.
         plan.update(need=SHOW, mode="fixed", asked=INVESTIGATE)
     return plan
+
+
+def parse_plan(raw: str, *, combined=False) -> dict:
+    """Validate the model's choice before passing any selector to the service."""
+    return _parse_plan(json.loads(raw), combined=combined)
 
 
 def _word_in(word: str, text: str) -> bool:
@@ -448,7 +440,7 @@ def ground(plan: dict, question: str) -> dict:
     27204e2 removed (ATT&CK, chains) go to the nearest one, said on the screen."""
     question = question or ""
     text = question.lower()
-    preferred = _specific_view(text)
+    preferred = "files" if plan.get("intent") == "deleted_files" else _specific_view(text)
     changes = []
     screens = []
     for screen in plan["screens"]:
@@ -522,7 +514,7 @@ def ground(plan: dict, question: str) -> dict:
         fixed = _ground_selectors(screen, question, text, changes)
         if fixed not in grounded["screens"]:
             grounded["screens"].append(fixed)
-    if grounded["need"] == INVESTIGATE and len(grounded["screens"]) < 2:
+    if grounded.get("mode") == "codeact" and len(grounded["screens"]) < 2:
         grounded.update(need=SHOW, mode="fixed", asked=INVESTIGATE)
     if changes:
         grounded["adjusted"] = changes
@@ -535,26 +527,31 @@ def describe(screen: dict) -> str:
     return screen["view"] + (f"({extra})" if extra else "")
 
 
-def request(state: dict, matched=None, *, scope=None, explain_code=False) -> str:
+def request(state: dict, matched=None, *, scope=None, explain_code=False, combined=False) -> str:
     """The short follow-up turn: only what changed after the router answered."""
     from ..memo import clean
     if scope is None:
         scope = state.get("focus") or {}
     focus = scope.get("pod_label") or scope.get("pod")
-    lines = ["[도구 고르기] 바로 위 질문에 쓸 화면을 도구 고르기 규칙에 따라 고른다. screens와 need만 쓴다.",
+    instructions = ("질문에 답할 조회 계획을 반환한다. 목록·원문은 show, 설명은 explain, 추가 근거를 이어 찾는 조사는 investigate. "
+                    "목적지의 전송 근거는 network_delivery, 삭제 상태의 파일 조회는 deleted_files를 intent로 표시한다."
+                    if combined else "바로 위 질문에 쓸 화면을 도구 고르기 규칙에 따라 고른다. screens와 need만 쓴다.")
+    lines = ["[도구 고르기] " + instructions,
              "[현재 선택] run={} pod={}".format(clean(state.get("run_id"), 40) if state.get("run_id") else "없음",
                                             clean(focus, 60) if focus else "없음")]
     if matched:
         lines.append("[이름 확인] " + ", ".join(clean(m, 80) for m in list(matched)[:3]))
     if explain_code:
-        lines.append("[처리 의도] 직전 의사코드 설명. code 한 화면과 need=show를 선택한다.")
+        need = EXPLAIN if combined else SHOW
+        lines.append(f"[처리 의도] 직전 의사코드 설명. code 한 화면과 need={need}를 선택한다.")
     return "\n".join(lines)
 
 
-def pick(model, base_messages: list[dict], request_text: str) -> dict:
-    """One model call that continues the router conversation."""
-    messages = [*base_messages, {"role": "user", "content": request_text}]
-    return parse_plan(model.chat(messages, schema()))
+def pick(model, base_messages: list[dict], request_text: str, *, combined=False) -> dict:
+    """Resolve a deferred plan with the full manual and confirmed scope."""
+    manual = VIEW_MANUAL if combined else VIEW_MANUAL + "\n" + PICK_RULES
+    messages = [*base_messages, {"role": "user", "content": request_text + "\n" + manual}]
+    return parse_plan(model.chat(messages, schema(combined=combined)), combined=combined)
 
 
 def _base_messages(agent) -> list[dict]:
@@ -584,7 +581,7 @@ def _explain_displayed_code(agent, decision, question, plan):
     from .. import code_followup
     from .query_fixed import explicit_pids
 
-    if plan["need"] != SHOW or [screen["view"] for screen in plan["screens"]] != ["code"]:
+    if plan["need"] not in {SHOW, EXPLAIN} or [screen["view"] for screen in plan["screens"]] != ["code"]:
         return {"status": "clarification", "message": "직전 의사코드를 설명할지, 다른 결과를 조회할지 알려 주세요."}
     target = dict((getattr(agent, "targets", None) or {}).get("code_unit") or {})
     if decision.refs and not target:
@@ -600,6 +597,57 @@ def _explain_displayed_code(agent, decision, question, plan):
     return code_followup.answer_routed(agent, question, target=target)
 
 
+def _read_follow_up(agent, original_run, request):
+    """Execute one provenance-bound read under the same run and Pod scope."""
+    from mcp_server.service import ADDRESS_FIELDS, IP_FIELDS, ROW_FIELDS, ROW_OPERATORS, Service
+    from ..resolve import pod_scope
+    from .query_fixed import run as read
+
+    view, where = request.get("view"), request.get("where")
+    if (agent.state.get("run_id") != original_run or not isinstance(view, str) or view not in ROW_FIELDS
+            or not isinstance(where, dict) or not 1 <= len(where) <= 6
+            or not where.keys() <= Service._row_fields(view)
+            or any(type(value) not in (str, int) for value in where.values())
+            or any(isinstance(value, str) and field not in ROW_OPERATORS["eq"] | IP_FIELDS | ADDRESS_FIELDS
+                   for field, value in where.items())):
+        return {"status": "unverified", "message": "추가 조회에 필요한 근거 범위를 확인하지 못했습니다."}
+    pinned, _ = pod_scope(agent, run_id=original_run)
+    follow_pod, _ = pod_scope(agent, view, run_id=original_run)
+    if pinned and follow_pod != pinned:
+        return {"status": "unverified", "message": "이 추가 조회에는 선택된 파드 범위를 적용할 수 없습니다."}
+    exact = {field: {"op": "eq", "value": value} if field in ROW_OPERATORS["eq"] else value
+             for field, value in where.items()}
+    return read(agent, RouteDecision("query", view=view, filters={"where": exact}),
+                run_id=original_run, infer_pid=False, answer_role="view")
+
+
+def _answer_evidence(agent, decision, plan, result):
+    if plan["need"] == SHOW or result.get("status") not in {"ok", "limited"}:
+        return result
+    from .. import query_answer
+    from . import query_codeact
+
+    run_id = agent.state["run_id"]
+    allow_more = plan.get("intent") != "network_delivery"
+
+    def follow_up(request):
+        return _read_follow_up(agent, run_id, request)
+
+    def codeact():
+        evidence = result.get("evidence")
+        envelopes = evidence if isinstance(evidence, list) else [evidence]
+        seed = [{"status": "ok", "evidence": env} for env in envelopes
+                if isinstance(env, dict) and env.get("run_id") == run_id]
+        if not seed or agent.state.get("run_id") != run_id:
+            return result
+        _record(agent, decision, "codeact", NO_VIEW, {})
+        plan["mode"] = "codeact"
+        return query_codeact.run(agent, decision, seed=seed)
+
+    return query_answer.respond(agent, plan, result, follow_up=follow_up if allow_more else None,
+                                codeact=codeact if allow_more and plan["need"] == INVESTIGATE else None)
+
+
 def run(agent, decision):
     from . import analyze, lookup, query_codeact, query_fixed
 
@@ -613,23 +661,39 @@ def run(agent, decision):
             return query_fixed.run(agent, decision)
         return {"status": "clarification",
                 "message": "어떤 결과를 볼까요? 요약, 파드 목록, 변조 흔적, 통신, 세션, 타임라인 중에서 알려 주세요."}
-    matched = (getattr(agent, "targets", None) or {}).get("matched")
-    step = getattr(agent, "step", None)
-    if callable(step):
-        step("분석기 명령 고르는 중 (모델)")
-    from ..resolve import pod_scope
-    _, scope = pod_scope(agent)
+    raw_plan = getattr(decision, "plan", None)
     try:
-        instruction = request(agent.state, matched, scope=scope, explain_code=decision.action == "explain_code")
-        plan = pick(agent.model, _base_messages(agent), instruction)
+        if raw_plan is not None:
+            plan = _parse_plan(raw_plan, combined=True)
+        else:
+            from ..resolve import pod_scope
+            matched = (getattr(agent, "targets", None) or {}).get("matched")
+            step = getattr(agent, "step", None)
+            if callable(step):
+                step("분석기 명령 고르는 중 (모델)")
+            _, scope = pod_scope(agent)
+            instruction = request(agent.state, matched, scope=scope, explain_code=decision.action == "explain_code",
+                                  combined=True)
+            plan = pick(agent.model, _base_messages(agent), instruction, combined=True)
         if decision.action != "explain_code":
+            if plan.get("intent") == "deleted_files" and not any(s["view"] == "files" for s in plan["screens"]):
+                raise ValueError("Deleted-file intent requires a files view")
             plan = ground(plan, question)
             changes = plan.get("adjusted", [])
             plan["screens"], grounded_read = _bind_request(plan["screens"], question, changes)
+            if plan.get("intent") == "deleted_files":
+                for screen in plan["screens"]:
+                    if screen["view"] == "files" and "unlinked" not in screen.get("option", ()):
+                        screen["option"] = ["unlinked", *screen.get("option", ())][:OPTION_LIMIT]
+                        changes.append("삭제 상태를 확인하도록 파일 조회에 링크 해제 조건을 적용")
             if changes:
                 plan["adjusted"] = changes
             if grounded_read:
-                plan.update(need=SHOW, mode="fixed", grounded_read=True)
+                plan["grounded_read"] = True
+                if plan["need"] == INVESTIGATE:
+                    # Literal requests with every necessary predicate bound are
+                    # answered by those reads. An explicit explanation still uses the model.
+                    plan.update(need=SHOW, mode="fixed")
     except (ValueError, TypeError, KeyError):
         agent.query_plan = {"screens": [], "invalid": True}
         return {"status": "clarification", "message": "조회할 화면을 정하지 못했습니다. 확인할 대상이나 결과를 지정해 주세요."}
@@ -637,7 +701,13 @@ def run(agent, decision):
     if not agent.state["run_id"]:
         return agent.need_run()
     if decision.action == "explain_code":
-        return _explain_displayed_code(agent, decision, question, plan)
+        result = _explain_displayed_code(agent, decision, question, plan)
+        # Older show plans retain the checked deterministic explanation of the cited operation.
+        if result.get("status") == "ok" and (plan["need"] == EXPLAIN or raw_plan is not None):
+            from .. import query_answer
+            plan.update(need=EXPLAIN, mode="evidence")
+            return query_answer.respond(agent, plan, result)
+        return result
     screens = plan["screens"]
     if screens:
         chosen = {screen["view"] for screen in screens}
@@ -649,33 +719,36 @@ def run(agent, decision):
                 r"수집\s*범위|커버리지|coverage|빠진\s*(?:노드|파드)|메모리를\s*어디까지", question, re.I):
             _record(agent, decision, "fixed", "summary", {})
             return analyze.read_coverage(agent)
+        if plan.get("intent") == "network_delivery" or lookup.is_explicit_delivery(question, screens=screens):
+            plan.update(need=EXPLAIN, mode="evidence", intent="network_delivery")
+            _record(agent, decision, "evidence", screens[0]["view"], {})
+            result = lookup.network_delivery(agent, question, screens=screens)
+            return _answer_evidence(agent, decision, plan, result)
         endpoint = lookup.contextual_endpoint(agent, question, screens=screens)
         if endpoint is not None:
             _record(agent, decision, "fixed", screens[0]["view"], {})
-            return endpoint
+            if plan["need"] == INVESTIGATE and not endpoint.get("answer_checks"):
+                # The exact owner/connection lookup already answers this request.
+                plan.update(need=SHOW, mode="fixed")
+            return _answer_evidence(agent, decision, plan, endpoint)
         if direct := _socket_owner_screen(screens, question):
             screen, include_pod = direct
             plan.update(need=SHOW, mode="fixed", grounded_read=True, screens=[screen])
             return _read_socket_owners(agent, decision, screen, include_pod)
-    if plan["need"] == SHOW and not plan.get("grounded_read"):
+    if not plan.get("grounded_read") and plan.get("intent") != "deleted_files":
         explicit = lookup.selected_plan(question, screens)
         if explicit is not None:
             _record(agent, decision, "fixed", screens[0]["view"], {})
-            return lookup.run(agent, explicit)
-    if plan["need"] == INVESTIGATE:
-        _record(agent, decision, "codeact", NO_VIEW, {})
-        # The planned screens first: their digests are CodeAct's starting point.
-        seed = []
-        for screen in plan["screens"]:
-            screen_decision = RouteDecision("query", view=screen["view"],
-                                            filters={key: screen[key] for key in query_fixed.FIXED_SELECTORS if screen.get(key)})
-            result = query_fixed.run(agent, screen_decision, infer_pid=False)
-            if result.get("status") == "ok" and isinstance(result.get("evidence"), dict):
-                seed.append(result)
-        return query_codeact.run(agent, decision, seed=seed)
+            result = lookup.run(agent, explicit)
+            if screens[0]["view"] == "code":
+                result = lookup.clarify_code_candidates(result, question)
+            return _answer_evidence(agent, decision, plan, result)
     first = screens[0]
-    _record(agent, decision, "fixed", first["view"], {key: first[key] for key in query_fixed.FIXED_SELECTORS if first.get(key)})
+    _record(agent, decision, plan["mode"], first["view"],
+            {key: first[key] for key in query_fixed.FIXED_SELECTORS if first.get(key)})
     result = query_fixed.run(agent, decision, infer_pid=False) if len(screens) == 1 else query_fixed.run_screens(agent, screens)
+    if len(screens) == 1 and first["view"] == "code":
+        result = lookup.clarify_code_candidates(result, question)
     if plan.get("adjusted") and result.get("status") == "ok":
         result = dict(result, adjusted=plan["adjusted"])
-    return result
+    return _answer_evidence(agent, decision, plan, result)

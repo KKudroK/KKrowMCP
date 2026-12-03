@@ -296,7 +296,7 @@ class AnswerNode:
 
     # ---- entry point -------------------------------------------------
     def compose(self, question: str, result: dict) -> tuple[str, str]:
-        """Return (text, source); source is 'fixed' or 'cell'."""
+        """Return (text, source) for command, template, or grounded model results."""
         status = result.get("status")
         if status == "approval_required" and isinstance(result.get("approval"), dict):
             ttl = getattr(getattr(getattr(self.agent.service, "config", None), "limits", None), "approval_ttl_s", None)
@@ -309,24 +309,26 @@ class AnswerNode:
             # (EC2, v10 run) the rephrasing took 207 s and read the dump count
             # as a tamper sign.
             return str(result.get("message", "")), "fixed"
+        conclusion = result.get("grounded_conclusion")
+        prefix = f"{conclusion}\n\n" if status in ("ok", "limited") and isinstance(conclusion, str) and conclusion else ""
         if result.get("answer_findings"):
             matched = (getattr(self.agent, "targets", None) or {}).get("matched") or []
             notes = ["이름 확인: " + ", ".join(matched)] if matched else []
             adjusted = [str(item) for item in result.get("adjusted") or [] if isinstance(item, str)]
             if adjusted:
                 notes.append("※ " + " · ".join(adjusted[:3]))
-            return render_result(result, detail_notes=notes), "fixed"
+            return prefix + render_result(result, detail_notes=notes), "grounded" if prefix else "fixed"
         if result.get("message"):
             # Guidance a cell already wrote (clarification, need a run, nothing
             # to look up, CodeAct limits). Keep it verbatim.
-            return str(result["message"]), "cell"
+            return prefix + str(result["message"]), "grounded" if prefix else "cell"
         rendered = render_result(result)
         if rendered is not None:
             adjusted = [str(a) for a in result.get("adjusted") or [] if isinstance(a, str)]
             if adjusted:
                 # First line: the analyst sees at once that the condition was changed.
                 rendered = "※ " + " · ".join(adjusted[:3]) + "\n" + rendered
-            return rendered, "fixed"
+            return prefix + rendered, "grounded" if prefix else "fixed"
         return "결과를 받았지만 이 형식의 요약을 표시하지 못했습니다. --json으로 상세 결과를 확인해 주세요.", "fixed"
 
     @staticmethod

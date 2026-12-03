@@ -5,10 +5,8 @@ only the deterministic smoke router and is labeled accordingly in the output.
 Fields a router version does not produce (for example ``scope`` before the
 memo router) count as wrong, so older and newer routers can be compared on
 the same corpus. Per-group scores and Ollama prompt sizes/timings are kept.
-For result questions the router only picks the route; the query cell's
-tool choice then runs too, exactly as the agent runs it: it continues the
-router's conversation (same prefix, memo, question and the router's own
-answer) with the short [도구 고르기] request. Its plan fills ``need``, ``mode``,
+For result questions the combined router plan is scored first. A deferred
+or legacy plan needs the scope-aware picker. Its plan fills ``need``, ``mode``,
 ``views`` and ``view`` (the one screen of a single-screen show, else "none").
 A malformed screen plan is recorded as a clarification and counts under
 ``plan_errors``.
@@ -27,7 +25,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from agent.cells.query import pick, request as pick_request
+from agent.cells.query import parse_plan, pick, request as pick_request
 from agent.manual import VIEWS
 from agent.router import ModelError, OllamaClient, Router
 from agent.state import initial_state
@@ -77,11 +75,19 @@ def evaluate(router, corpus, *, threshold):
             asked_back = decision.confidence < threshold or bool(decision.ask_back)
             offline = getattr(router, "offline", False)
             if decision.route == "query" and not asked_back and model is not None and not offline:
-                turn = getattr(router, "last_turn", None)
-                base = turn["messages"] if turn else router.messages(entry["question"], state)
-                model.last_stats = None
                 try:
-                    plan = pick(model, base, pick_request(state))
+                    if decision.plan is not None:
+                        plan = parse_plan(json.dumps(decision.plan, ensure_ascii=False), combined=True)
+                    else:
+                        turn = getattr(router, "last_turn", None)
+                        base = turn["messages"] if turn else router.messages(entry["question"], state)
+                        model.last_stats = None
+                        try:
+                            plan = pick(model, base, pick_request(state, combined=True), combined=True)
+                        finally:
+                            picked = model.last_stats
+                            if isinstance(picked, dict):
+                                row["ollama_picker"] = {k: picked.get(k) for k in _STATS}
                     views = [screen["view"] for screen in plan["screens"]]
                     actual.update(need=plan["need"], mode=plan["mode"], views=views,
                                   view=views[0] if plan["mode"] == "fixed" and len(views) == 1 else "none")
@@ -90,9 +96,6 @@ def evaluate(router, corpus, *, threshold):
                     actual.update(need=None, mode=None, views=[], view="none")
                     asked_back = True
                     row["plan_error"] = f"{type(exc).__name__}: {exc}"
-                picked = getattr(model, "last_stats", None)
-                if isinstance(picked, dict):
-                    row["ollama_picker"] = {k: picked.get(k) for k in _STATS}
             elif offline and actual.get("view") in VIEWS:
                 actual["views"] = [actual["view"]]
             matched = _matches(actual, expected) and "plan_error" not in row

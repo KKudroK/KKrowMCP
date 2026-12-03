@@ -435,10 +435,13 @@ class SocketOwnerTests(unittest.TestCase):
             with self.subTest(question=question, screens=screens):
                 self.assertIsNone(_socket_owner_screen(screens, question))
         question = "192.0.2.20에 연결된 소켓과 소유 프로세스가 어떤 변조를 했는지 이어서 조사해 줘."
-        with patch("agent.cells.query_codeact.run", return_value={"status": "ok", "message": "추가 조사"}) as run:
+        with (patch("agent.cells.query_codeact.run") as run,
+              patch("agent.query_answer.respond", return_value={"status": "ok", "message": "조사 근거"}) as respond):
             _, calls = self.ask(self.Service(), question=question,
                                 screens=({"view": "sockets"}, {"view": "drift"}))
-        run.assert_called_once()
+        run.assert_not_called()
+        respond.assert_called_once()
+        self.assertTrue(callable(respond.call_args.kwargs["codeact"]))
         self.assertEqual([args["view"] for _, args in calls], ["sockets", "drift"])
 
 

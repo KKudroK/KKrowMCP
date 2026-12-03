@@ -170,11 +170,12 @@ class ResolveTests(unittest.TestCase):
                            self.plan("investigate", {"view": "drift"}, {"view": "timeline"}))
         agent.handle("/use w1-final")
         agent.handle("변조 흔적 보여 줘")
-        with patch("agent.cells.query_codeact.run", return_value={"status": "ok", "message": "조사함"}) as codeact:
+        with patch("agent.cells.query_codeact.run") as codeact:
             agent.handle("두 번째 거 왜 그런지 파 봐")
-        codeact.assert_called_once()
+        codeact.assert_not_called()
         self.assertEqual(agent.state["focus"], {})
         self.assertEqual(agent.targets["pod"]["uid"], "uid-billing")
+        self.assertEqual(self.service.calls[-1][1]["pod"], "uid-billing")
         self.assertEqual(agent.state["memo"]["last_pod"]["label"], "lab/billing")
         self.assertEqual(agent.targets["evidence_ids"], [E1])
         self.assertEqual(agent.targets["items"][0]["label"].split()[0], "drift:51")
@@ -293,15 +294,18 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(agent.state["memo"]["last"]["view"], "drift+pods")
         self.assertIn("[직전 처리] query · 고정 · 변조 흔적+파드", memo.build(agent.state))
 
-    def test_valid_multi_screen_investigation_goes_to_codeact(self):
+    def test_multi_screen_investigation_reaches_evidence_stage_before_codeact(self):
         plan = self.plan("investigate", {"view": "drift"}, {"view": "timeline"})
         agent = self.agent(decision(view="none"), plan)
         agent.handle("/use w1-final")
-        with patch("agent.cells.query_codeact.run", return_value={"status": "ok", "message": "조사함"}) as codeact:
+        with (patch("agent.cells.query_codeact.run") as codeact,
+              patch("agent.query_answer.respond", return_value={"status": "ok", "message": "조사 근거"}) as respond):
             agent.handle("제일 위험한 게 뭐야?")
-        codeact.assert_called_once()
-        self.assertEqual(agent.query_plan["mode"], "codeact")
-        self.assertEqual(agent.state["memo"]["last"]["mode"], "codeact")
+        codeact.assert_not_called()
+        respond.assert_called_once()
+        self.assertTrue(callable(respond.call_args.kwargs["codeact"]))
+        self.assertEqual(agent.query_plan["mode"], "evidence")
+        self.assertEqual(agent.state["memo"]["last"]["mode"], "evidence")
 
     def test_invalid_picker_plan_asks_back_without_running_tools_or_codeact(self):
         for plan in ("not JSON", '{"need":"investigate","screens":[{"view":"memory"}]}',

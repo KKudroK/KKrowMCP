@@ -88,25 +88,32 @@ class RouterRegressionTests(unittest.TestCase):
         schema = RouteDecision.schema()
         validator = Draft202012Validator(schema)
         good = {"understood": "결과 조회", "scope": "project", "route": "query", "action": None,
-                "refs": [], "mentions": {}, "ask_back": None}
+                "refs": [], "mentions": {}, "ask_back": None, "plan": {"screens": [{"view": "pods"}], "need": "show"}}
         self.assertTrue(validator.is_valid(good))
-        # The router no longer chooses screens, modes, filters or a confidence.
+        # Runtime execution controls remain outside the model schema.
         for changes in ({"mentions": {"pod": ""}}, {"route": "server", "action": "get_status"},
                         {"action": "lookup_iocs"}, {"approval": True}, {"refs": ["#11"]},
                         {"view": "summary"}, {"mode": "codeact"}, {"filters": {}}, {"confidence": 0.9},
                         {"scope": "off"}, {"route": "none"}, {"target": {}}):
             with self.subTest(changes=changes):
                 self.assertFalse(validator.is_valid({**good, **changes}))
-        self.assertTrue(validator.is_valid({**good, "route": "server", "action": "server_status"}))
-        self.assertTrue(validator.is_valid({**good, "scope": "off", "route": "none"}))
-        explain = {**good, "action": "explain_code"}
+        base = {k: v for k, v in good.items() if k != "plan"}
+        self.assertFalse(validator.is_valid(base))
+        self.assertTrue(validator.is_valid({**good, "plan": None}))
+        self.assertIsNone(RouteDecision.parse(json.dumps({**good, "plan": None})).plan)
+        self.assertIsNone(RouteDecision.parse(json.dumps(base)).plan)
+        self.assertTrue(validator.is_valid({**base, "route": "server", "action": "server_status"}))
+        self.assertTrue(validator.is_valid({**base, "scope": "off", "route": "none"}))
+        self.assertFalse(validator.is_valid({**good, "route": "server", "action": "server_status"}))
+        explain = {**good, "action": "explain_code", "plan": {"screens": [{"view": "code"}], "need": "explain"}}
         self.assertTrue(validator.is_valid(explain))
         self.assertFalse(validator.is_valid({**explain, "route": "server"}))
         self.assertFalse(Draft202012Validator(RouteDecision.schema(has_code=False)).is_valid(explain))
         # The interpretation is generated before every choice in every branch.
         self.assertEqual(list(schema["properties"])[:3], ["understood", "scope", "route"])
         for branch in schema["oneOf"]:
-            self.assertEqual(list(branch["properties"]), list(schema["properties"]))
+            self.assertEqual(list(branch["properties"])[:3], ["understood", "scope", "route"])
+            self.assertEqual("plan" in branch["properties"], branch["properties"]["route"]["const"] == "query")
 
     def test_refs_schema_offers_only_numbers_the_memo_shows(self):
         try:
@@ -114,7 +121,7 @@ class RouterRegressionTests(unittest.TestCase):
         except ImportError:
             self.skipTest("jsonschema is supplied by the MCP SDK")
         good = {"understood": "x", "scope": "project", "route": "query", "action": None,
-                "refs": [], "mentions": {}, "ask_back": None}
+                "refs": [], "mentions": {}, "ask_back": None, "plan": None}
         none_shown = Draft202012Validator(RouteDecision.schema(refs=[]))
         self.assertTrue(none_shown.is_valid(good))
         self.assertFalse(none_shown.is_valid({**good, "refs": ["#1"]}))
@@ -290,8 +297,8 @@ class RouterEvaluationTests(unittest.TestCase):
         corpus = {"questions": [
             {"id": "Q1", "question": "변조 있어?", "expected": {"route": "query", "mode": "fixed", "view": "drift"}},
             {"id": "M1", "question": "변조랑 세션 같이 보여 줘", "expected": {"route": "query", "mode": "fixed", "views": ["sessions", "drift"]}},
-            {"id": "V1", "question": "제일 위험한 게 뭐야?", "expected": {"route": "query", "mode": "codeact"}},
-            {"id": "V2", "question": "그거 왜 의심스러워?", "expected": {"route": "query", "mode": "codeact"}}]}
+            {"id": "V1", "question": "제일 위험한 게 뭐야?", "expected": {"route": "query", "need": "investigate"}},
+            {"id": "V2", "question": "그거 왜 의심스러워?", "expected": {"route": "query", "need": "investigate"}}]}
         model = Model('{"need":"show","screens":[{"view":"drift"}]}',
                       '{"need":"show","screens":[{"view":"drift"},{"view":"sessions"}]}',
                       '{"need":"investigate","screens":[{"view":"summary"},{"view":"drift"}]}',
@@ -312,6 +319,22 @@ class RouterEvaluationTests(unittest.TestCase):
         router_call, choice = model.calls[0], model.calls[1]
         self.assertEqual(choice[:-1], [*router_call, {"role": "assistant", "content": routed}])
         self.assertTrue(choice[-1]["content"].startswith("[도구 고르기]"))
+
+    def test_combined_plan_is_scored_without_picker_call(self):
+        class Model:
+            last_stats = None
+            calls = 0
+
+            def chat(inner, messages, schema=None):
+                inner.calls += 1
+                return '{"route":"query","plan":{"need":"show","screens":[{"view":"pods"}]}}'
+
+        model = Model()
+        corpus = {"questions": [{"id": "Q1", "question": "파드 목록 보여 줘",
+                                 "expected": {"route": "query", "view": "pods"}}]}
+        metrics, rows = self.ev.evaluate(Router(model), corpus, threshold=0.6)
+        self.assertEqual((model.calls, metrics["answered_correctly"]), (1, 1))
+        self.assertNotIn("ollama_picker", rows[0])
 
     def test_corpus_ids_groups_and_offline_run(self):
         ids = [q["id"] for q in self.corpus["questions"]]

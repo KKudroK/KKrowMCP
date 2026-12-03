@@ -199,10 +199,16 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.service.calls, [])
 
     def test_codeact_keeps_system_question_and_bounded_recent_feedback(self):
+        from tests.test_memory_lookup import observed
+
         code = "#" + "x" * 3990
-        responses = [json.dumps({"route": "query"}), pick("processes", "drift", need="investigate")]
+        responses = [json.dumps({"route": "query", "plan": {"screens": [{"view": "processes"}, {"view": "drift"}],
+                                                                   "need": "investigate"}}),
+                     json.dumps({"kind": "codeact", "text": "", "facts": [], "counts": [], "lookup": None})]
         responses.extend(json.dumps({"kind": "code", "code": code, "answer": ""}) for _ in range(8))
         model = FakeModel(responses)
+        call = self.service.call
+        self.service.call = lambda name, args: observed(args, [{"host_pid": 41}]) if name == "get_result" else call(name, args)
         self.service.audit = SimpleNamespace(record=lambda *args, **kwargs: None)
         agent = InvestigationAgent(self.service, model_client=model)
         agent.handle("/use run-one")
@@ -210,6 +216,8 @@ class AgentTests(unittest.TestCase):
             sandbox.return_value.execute.return_value = {"status": "error", "output": "가" * 12000, "output_truncated": True}
             result = agent.handle("그 프로세스가 뭘 했는지 파 봐")
         self.assertEqual(result["status"], "limited")
+        self.assertEqual(result["investigation_status"], "limited")
+        self.assertEqual(len(result["evidence"]), 2)
         self.assertEqual(sandbox.return_value.execute.call_count, 2)
         self.assertEqual(len(model.messages), 4)
         for messages in model.messages[2:]:

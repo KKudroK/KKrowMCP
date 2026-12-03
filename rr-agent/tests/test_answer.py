@@ -287,8 +287,14 @@ class CodeActAnswerTests(unittest.TestCase):
               {"evidence_id": "E-0123456789abcdef", "path": "/0/host_pid", "value": "1624"}]
 
     def run_codeact(self, answer):
+        from tests.test_memory_lookup import observed
+
         service = FakeService()
-        model = FakeModel([route(), pick("sessions", "processes", need="investigate"), answer])
+        call = service.call
+        service.call = lambda name, args: observed(args, EVIDENCE["data"]) if name == "get_result" else call(name, args)
+        plan = {"need": "investigate", "screens": [{"view": "sessions"}, {"view": "processes"}]}
+        select = json.dumps({"kind": "codeact", "text": "", "facts": [], "counts": [], "lookup": None})
+        model = FakeModel([route(plan=plan), select, answer])
         agent = InvestigationAgent(service, model_client=model)
         agent.handle("/use drive-1")
         agent._sources["E-0123456789abcdef"] = {"id": "E-0123456789abcdef", "data": EVIDENCE["data"]}
