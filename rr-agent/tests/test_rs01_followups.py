@@ -1,6 +1,7 @@
 """What went wrong on the RS01 dump (TeamTNT Hildegard, S3 t0, 12-01) and stays fixed.
 
 Each test names the question or screen that misled the analyst on EC2."""
+import hashlib
 import json
 import unittest
 from pathlib import Path
@@ -169,8 +170,9 @@ class RoutedConditionTests(unittest.TestCase):
                 data = {"unit": {"unit_id": "u1", "name": "main.run", "host_pid": 72, "node_id": "node-a"},
                         "pseudocode": [{"line": 1, "text": "x = 1"}]}
             selector = {field: value for field, value in args.items() if field not in ("run_id", "view")}
+            evidence_key = hashlib.sha256(json.dumps(args, sort_keys=True).encode()).hexdigest()[:16]
             return {"status": "ok", "complete": True, "evidence": {
-                "id": "E-0123456789abcdef", "view": view, "run_id": args["run_id"], "selector": selector,
+                "id": f"E-{evidence_key}", "view": view, "run_id": args["run_id"], "selector": selector,
                 "data": data, "digest": {"total": int(bool(data))}}}
 
     def ask(self, question, *screens, mentions=None, need="show"):
@@ -247,6 +249,47 @@ class RoutedConditionTests(unittest.TestCase):
         self.assertEqual([args["view"] for _, args in calls], ["files", "activities"])
         self.assertEqual(calls[0][1]["where"]["path"], {"op": "basename", "value": "app-config.json"})
         self.assertEqual(calls[1][1]["kind"], "read")
+        head = result["message"].split("■ 파일", 1)[0]
+        self.assertIn("파일 흔적", head)
+        self.assertIn("읽기", head)
+
+    def test_network_conclusion_precedes_artifacts_without_an_extra_model_call(self):
+        class NetworkService(FakeService):
+            def call(self, name, args):
+                if name not in ("list_pods", "find_rows"):
+                    return super().call(name, args)
+                self.calls.append((name, args))
+                if name == "list_pods":
+                    return {"status": "ok", "truncated": False, "pods": [
+                        {"uid": "uid-2", "label": "app/checkout-555", "state": "target",
+                         "node": "node-a", "pod_ip": "10.0.1.2"}]}
+                view = args["view"]
+                rows = [{"orig_src_ip": "10.0.1.2", "orig_src_port": port, "orig_dst_ip": "192.0.2.9",
+                         "orig_dst_port": 80, "protocol": "tcp"}
+                        for port in (40001, 40002, 40003)] if view == "conntrack" else []
+                selector = {key: value for key, value in args.items() if key not in ("run_id", "view")}
+                return {"status": "ok", "complete": True, "matched": len(rows), "evidence": {
+                    "id": f"E-{('sockets', 'conntrack', 'sessions', 'activities').index(view) + 1:016x}",
+                    "run_id": args["run_id"], "view": view, "selector": selector,
+                    "data": rows, "digest": {"total": len(rows)}}}
+
+        service = NetworkService()
+        model = FakeModel([route(view="none", mentions={"pod": "checkout"}),
+                           json.dumps({"screens": [{"view": "sockets"}, {"view": "sessions"}], "need": "show"})])
+        agent = InvestigationAgent(service, model_client=model)
+        agent.handle("/use drive-1")
+        result = agent.handle("checkout에서 192.0.2.9로 나간 흔적을 보여 줘. TCP 연결, 복원된 HTTP 요청, 데이터 전송 중 어디까지 확인돼?")
+
+        self.assertEqual(len(model.messages), 2)
+        self.assertEqual([args["view"] for name, args in service.calls if name == "find_rows"],
+                         ["sockets", "conntrack", "sessions", "activities"])
+        self.assertEqual(result["answer_node"], "fixed")
+        head, artifacts = result["message"].split("■ 소켓", 1)
+        self.assertNotIn("이름 확인", head.splitlines()[0])
+        for term in ("TCP", "3건", "HTTP", "전송"):
+            self.assertIn(term, head)
+        self.assertIn("1. tcp", artifacts)
+        self.assertEqual(agent.state["memo"]["items"][0]["evidence_id"], "E-0000000000000002")
 
     def test_answer_rejects_wrong_query_and_does_not_use_it_as_subject(self):
         agent = InvestigationAgent(self.Service(), model_client=FakeModel([]))

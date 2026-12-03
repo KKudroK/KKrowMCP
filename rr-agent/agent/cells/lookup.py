@@ -261,6 +261,7 @@ def contextual_endpoint(agent, question, *, screens=()):
     """Use a chosen network view to satisfy explicit follow-ups after routing."""
     from mcp_server.service import MAX_SCAN_SECONDS
     from ..resolve import pod_scope
+    from .query_fixed import checked_rows, expected_check
 
     if not any(s.get("view") in {"sockets", "conntrack", "sessions", "activities"} for s in screens):
         return None
@@ -296,12 +297,24 @@ def contextual_endpoint(agent, question, *, screens=()):
 
     deadline = time.monotonic() + MAX_SCAN_SECONDS
     results = []
+    checks = []
+    compound = http and send
+    tcp_scope = {"kind": "tcp"} if re.search(r"\bTCP\b", text, re.I) else {}
+    roles = {"sockets": "tcp_socket" if tcp_scope else "view",
+             "conntrack": "tcp_conntrack" if tcp_scope else "view",
+             "sessions": "http_request", "activities": "send_activity"}
 
     def find(view, where, **filters):
+        args = {"run_id": run_id, "view": view, "where": where, "limit": 10, **filters}
+        check = expected_check(roles[view], args) if compound else None
         if time.monotonic() >= deadline:
             result = {"status": "limited"}
         else:
-            result = agent.call("find_rows", {"run_id": run_id, "view": view, "where": where, "limit": 10, **filters})
+            result = agent.call("find_rows", args)
+            if check is not None:
+                check = checked_rows(check, result)
+        if check is not None:
+            checks.append(check)
         result = {**result, "lookup_view": view}
         results.append(result)
         return result
@@ -310,10 +323,9 @@ def contextual_endpoint(agent, question, *, screens=()):
     unresolved_reference = False
     node_scope = {"node": source[0]} if source else {}
     uid_scope = {"pod": pod_uid} if pod_uid else {}
-    tcp_scope = {"kind": "tcp"} if re.search(r"\bTCP\b", text, re.I) else {}
+    sock_where = {"dst_ip": ip, "state": {"op": "ne", "value": "LISTEN"}}
+    ct_where = {"orig_dst_ip": ip}
     if pod_uid is None or source:
-        sock_where = {"dst_ip": ip, "state": {"op": "ne", "value": "LISTEN"}}
-        ct_where = {"orig_dst_ip": ip}
         if source:
             sock_where["src_ip"] = source[1]
             ct_where["orig_src_ip"] = source[1]
@@ -352,7 +364,11 @@ def contextual_endpoint(agent, question, *, screens=()):
             find("conntrack", ct_where, **tcp_scope, **node_scope)
     else:
         notes.append("파드의 출발 IP와 노드를 유일하게 확인할 수 없어 소켓과 연결 추적의 파드 범위를 확인하지 못했습니다.")
-        results.extend({"status": "limited", "lookup_view": view} for view in ("sockets", "conntrack"))
+        for view, where in (("sockets", sock_where), ("conntrack", ct_where)):
+            results.append({"status": "limited", "lookup_view": view})
+            if compound:
+                args = {"run_id": run_id, "view": view, "where": where, **tcp_scope, **uid_scope}
+                checks.append({**expected_check(roles[view], args), "status": "scope_unresolved"})
     if http:
         find("sessions", {"remote_ip": ip, "direction": _OUTBOUND}, kind="http", **uid_scope, **node_scope)
     if send:
@@ -363,10 +379,13 @@ def contextual_endpoint(agent, question, *, screens=()):
         notes.append("HTTP 요청과 전송 행위는 각 근거로 표시합니다. TCP 연결만으로 전송 성공을 판정할 수 없습니다.")
 
     result = _combine(results, notes=notes)
+    if checks:
+        result = {**result, "answer_checks": checks}
     if any(entry.get("status") != "ok" for entry in results):
         if not any(_evidence(entry) for entry in results):
             if pod_uid and not source:
-                return {"status": "limited", "answer_state": "partial", "message": notes[0]}
+                return {"status": "limited", "answer_state": "partial", "message": notes[0],
+                        **({"answer_checks": checks} if checks else {})}
             return result
         return {**result, "status": "limited", "answer_state": "partial"}
     return {**result, "answer_state": "partial"} if unresolved_reference else result
@@ -395,14 +414,16 @@ def _compare(agent, alias):
         return {"status": "clarification", "message": f"비교할 등록 run ID를 하나 지정해 주세요.{suffix}"}
     prior = candidates[0]
     screen = RouteDecision("query", view="between", filters={"option": ["cross_node"]})
-    a = query_fixed.run(agent, screen, run_id=prior, whole_run=True)
-    b = query_fixed.run(agent, screen, run_id=current, whole_run=True)
-    nums = [(_evidence(result) or {}).get("digest", {}) for result in (a, b)]
+    a = query_fixed.run(agent, screen, run_id=prior, whole_run=True, answer_role="view")
+    b = query_fixed.run(agent, screen, run_id=current, whole_run=True, answer_role="view")
     notes = [f"비교 기준 {safe_text(prior)} → 현재 {safe_text(current)}"]
-    if all(type(d.get("total")) is int and not d.get("partial") for d in nums):
-        left, right = (d["total"] for d in nums)
+    checks = [check for result in (a, b) for check in result.get("answer_checks", [])]
+    if (len(checks) == 2 and checks[0]["selector"] == checks[1]["selector"]
+            and checks[0]["evidence_id"] != checks[1]["evidence_id"]
+            and all(check["view"] == "between" and check["complete"] is True for check in checks)):
+        left, right = (check["count"] for check in checks)
         notes.append(f"관측 행 {left} → {right}건 (차이 {right - left:+d}건).")
-    return _combine([a, b], notes=notes)
+    return {**_combine([a, b], notes=notes), "answer_checks": checks}
 
 
 def run(agent, lookup):

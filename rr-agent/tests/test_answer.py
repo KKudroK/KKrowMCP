@@ -397,5 +397,110 @@ class KeepAliveTests(unittest.TestCase):
         self.assertTrue(client.warm(prefix=Router.prefix()))
 
 
+class ConclusionFirstTests(unittest.TestCase):
+    def setUp(self):
+        self.service = FakeService()
+        self.model = FakeModel([])
+        self.agent = InvestigationAgent(self.service, model_client=self.model)
+        self.agent.state["route"] = "query"
+
+    @staticmethod
+    def check(role, view, count, index=1, *, run_id="run-1", complete=True, status="ok", **selector):
+        evidence_id = f"E-{index:016x}"
+        check = {"role": role, "run_id": run_id, "view": view, "selector": selector,
+                 "status": status, "evidence_id": evidence_id, "complete": complete, "count": count}
+        env = {"id": evidence_id, "run_id": run_id, "view": view, "selector": {**selector, "limit": 10},
+               "data": [], "digest": {"total": count, "partial": not complete}}
+        return check, env
+
+    def answer(self, parts, **extra):
+        result = self.agent._answered("이 근거들을 확인해 줘.", {
+            "status": "ok", "answer_checks": [check for check, _ in parts],
+            "evidence": [env for _, env in parts if env is not None], **extra,
+        })
+        self.assertEqual(self.model.messages, [])
+        self.assertEqual(self.service.calls, [])
+        return result
+
+    def test_scoped_zero_and_positive_partial_counts_stay_distinct(self):
+        trace = self.check("file_trace", "files", 3, complete=False, status="limited",
+                           where={"path": "/tmp/app.log"})
+        read = self.check("file_read", "activities", 0, 2, kind="read", where={"object_label": "/tmp/app.log"})
+        result = self.answer([trace, read], notes=["기존 조회 조건"], message="본문 설명")
+        self.assertEqual(result["status"], "limited")
+        self.assertEqual(result["answer_state"], "partial")
+        text = result["message"]
+        self.assertTrue(text.startswith("파일 흔적 · 조회한 범위에서 3건 확인 · 전체 건수 미확인"))
+        self.assertIn("읽기 행위 · 해당 조회 범위에서 0건", text)
+        self.assertLess(text.index("읽기 행위"), text.index("본문 설명"))
+        self.assertLess(text.index("기존 조회 조건"), text.index("■ 파일"))
+        self.assertEqual(result["evidence"], [trace[1], read[1]])
+
+    def test_incomplete_zero_is_not_a_scoped_zero(self):
+        part = self.check("http_request", "sessions", 0, kind="http", complete=False, status="limited")
+        text = self.answer([part])["message"].split("\n\n", 1)[0]
+        self.assertIn("전체 건수 미확인", text)
+        self.assertNotIn("0건", text)
+
+    def test_send_observation_is_reported_without_inferring_success(self):
+        connection = self.check("tcp_conntrack", "conntrack", 3, kind="tcp")
+        http = self.check("http_request", "sessions", 0, 2, kind="http")
+        send = self.check("send_activity", "activities", 1, 3, kind="send")
+        text = self.answer([connection, http, send])["message"].split("\n\n", 1)[0]
+        self.assertIn("전송 행위 1건 확인", text)
+        self.assertIn("데이터 전송 성공 여부는 이 근거만으로 판단할 수 없습니다.", text)
+
+    def test_exact_native_count_survives_display_truncation(self):
+        check, env = self.check("view", "between", 37)
+        env.update(truncated=True, digest={"total": 37, "partial": True, "known_total": True})
+        text = self.answer([(check, env)])["message"]
+        self.assertTrue(text.startswith("통신 관계 37건 확인"))
+
+    def test_scope_mismatches_are_not_displayed_or_remembered(self):
+        for difference in ({"run_id": "other-run"}, {"view": "sockets"}, {"selector": {"pod": "other"}},
+                           {"scope": {"unscoped_pod": "app/pod-a"}}):
+            with self.subTest(difference=difference):
+                check, env = self.check("view", "processes", 0, pod="uid-a")
+                result = self.answer([(check, {**env, **difference})])
+                self.assertEqual(result["status"], "unverified")
+                self.assertEqual(result["answer_state"], "mismatch")
+                self.assertEqual(result["evidence"], [])
+                self.assertNotIn("0건", result["message"])
+
+    def test_wrong_or_conflicting_ids_and_counts_are_not_asserted(self):
+        check, env = self.check("view", "conntrack", 2)
+        for parts in ([(check, {**env, "id": "E-000000000000000f"})],
+                      [({**check, "count": 77}, env)],
+                      [(check, env), (check, {**env, "digest": {"total": 77}})]):
+            with self.subTest(parts=parts):
+                result = self.answer(parts)
+                headline = result["message"].split("\n\n", 1)[0]
+                self.assertIn("근거 미확인", headline)
+                self.assertNotIn("2건", headline)
+                self.assertNotIn("77건", headline)
+
+    def test_comparison_labels_each_run_without_changing_detail_order(self):
+        old = self.check("view", "between", 4, run_id="run-old")
+        new = self.check("view", "between", 8, 2, run_id="run-new")
+        self.agent.targets = {"matched": ["이전 run 확인"]}
+        result = self.answer([old, new], adjusted=["조건 확인"])
+        remembered = self.agent._remember("비교해 줘.", result)
+        text = remembered["message"]
+        self.assertTrue(text.startswith("통신 관계 (run-old) 4건 확인"))
+        self.assertIn("통신 관계 (run-new) 8건 확인", text)
+        self.assertEqual(text.count("이름 확인:"), 1)
+        self.assertLess(text.index("통신 관계 (run-new)"), text.index("이름 확인:"))
+        self.assertLess(text.index("조건 확인"), text.index("■ 통신 관계"))
+        self.assertEqual(remembered["evidence"], [old[1], new[1]])
+
+    def test_all_failed_compound_keeps_the_fixed_error(self):
+        check, _ = self.check("view", "sockets", None, status="error", complete=None)
+        result = self.answer([({**check, "evidence_id": None}, None)],
+                             status="error", error="unexpected backend error")
+        self.assertEqual(result["status"], "error")
+        self.assertIn("조회에 실패", result["message"])
+        self.assertNotIn("0건", result["message"])
+
+
 if __name__ == "__main__":
     unittest.main()
