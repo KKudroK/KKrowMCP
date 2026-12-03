@@ -3,8 +3,7 @@
 The router only says "this is a result question". The tool choice continues
 the router's own conversation: same fixed prefix (both manuals, both rule
 sets, examples), the memo, the question and the router's answer as the model
-wrote it, then one short [도구 고르기] request. The model server has already
-read everything but that request, so it only reads a few dozen tokens.
+wrote it, then one short [도구 고르기] request.
 
 The model answers two things, in this order:
 - screens: 1-3 analyzer commands (rrudrok show screens) with optional selectors
@@ -33,7 +32,7 @@ from mcp_server.rrudrok_cli import GLOBAL_FILTERS, OPTIONS, OPTION_LIMIT
 
 from ..manual import (KIND_WORDS, KINDS, MAX_SCREENS, NEEDS, OPTION_WORDS, POD_SECTIONS, QUERY_VIEWS,
                       RELATED_QUERIES, REMOVED_SCREENS, SELECTORS, VIEW_WORDS, VIEWS)
-from ..router import NO_VIEW, ModelError, RouteDecision
+from ..router import NO_VIEW, RouteDecision
 from .lookup import comm_prefix, process_selectors
 
 SHOW, INVESTIGATE = NEEDS
@@ -536,7 +535,7 @@ def describe(screen: dict) -> str:
     return screen["view"] + (f"({extra})" if extra else "")
 
 
-def request(state: dict, matched=None, *, scope=None) -> str:
+def request(state: dict, matched=None, *, scope=None, explain_code=False) -> str:
     """The short follow-up turn: only what changed after the router answered."""
     from ..memo import clean
     if scope is None:
@@ -547,6 +546,8 @@ def request(state: dict, matched=None, *, scope=None) -> str:
                                             clean(focus, 60) if focus else "없음")]
     if matched:
         lines.append("[이름 확인] " + ", ".join(clean(m, 80) for m in list(matched)[:3]))
+    if explain_code:
+        lines.append("[처리 의도] 직전 의사코드 설명. code 한 화면과 need=show를 선택한다.")
     return "\n".join(lines)
 
 
@@ -579,30 +580,37 @@ def _record(agent, decision, mode, view, filters):
         target.mode, target.view, target.filters = mode, view, dict(filters)
 
 
+def _explain_displayed_code(agent, decision, question, plan):
+    from .. import code_followup
+    from .query_fixed import explicit_pids
+
+    if plan["need"] != SHOW or [screen["view"] for screen in plan["screens"]] != ["code"]:
+        return {"status": "clarification", "message": "직전 의사코드를 설명할지, 다른 결과를 조회할지 알려 주세요."}
+    target = dict((getattr(agent, "targets", None) or {}).get("code_unit") or {})
+    if decision.refs and not target:
+        return {"status": "clarification", "message": "가리킨 항목에 함수 의사코드가 없습니다. 설명할 함수를 선택해 주세요."}
+    pids = explicit_pids(question)
+    if len(pids) > 1 or pids and target.get("pid") is not None and target["pid"] not in pids:
+        return {"status": "clarification", "message": "설명할 함수의 PID를 하나 지정해 주세요."}
+    if pids:
+        target["pid"] = next(iter(pids))
+    if name := function_name(question):
+        target["name"] = name
+    _record(agent, decision, "fixed", "code", {})
+    return code_followup.answer_routed(agent, question, target=target)
+
+
 def run(agent, decision):
     from . import analyze, lookup, query_codeact, query_fixed
-    if not agent.state["run_id"]:
-        return agent.need_run()
+
     question = agent.state.get("question", "")
-    if decision.action == "explain_code":
-        from .. import code_followup
-        target = dict((getattr(agent, "targets", None) or {}).get("code_unit") or {})
-        if decision.refs and not target:
-            return {"status": "clarification", "message": "가리킨 항목에 함수 의사코드가 없습니다. 설명할 함수를 선택해 주세요."}
-        pids = query_fixed.explicit_pids(question)
-        if len(pids) > 1 or pids and target.get("pid") is not None and target["pid"] not in pids:
-            return {"status": "clarification", "message": "설명할 함수의 PID를 하나 지정해 주세요."}
-        if pids:
-            target["pid"] = next(iter(pids))
-        if name := function_name(question):
-            target["name"] = name
-        return code_followup.answer_routed(agent, question, target=target)
-    # Already decided (offline keyword router, explicit callers, tests).
-    if decision.mode == "codeact":
-        return query_codeact.run(agent, decision)
-    if decision.view in VIEWS:
-        return query_fixed.run(agent, decision)
     if agent.offline:
+        if not agent.state["run_id"]:
+            return agent.need_run()
+        if decision.mode == "codeact":
+            return query_codeact.run(agent, decision)
+        if decision.view in VIEWS:
+            return query_fixed.run(agent, decision)
         return {"status": "clarification",
                 "message": "어떤 결과를 볼까요? 요약, 파드 목록, 변조 흔적, 통신, 세션, 타임라인 중에서 알려 주세요."}
     matched = (getattr(agent, "targets", None) or {}).get("matched")
@@ -612,19 +620,24 @@ def run(agent, decision):
     from ..resolve import pod_scope
     _, scope = pod_scope(agent)
     try:
-        plan = ground(pick(agent.model, _base_messages(agent), request(agent.state, matched, scope=scope)),
-                      question)
-        changes = plan.get("adjusted", [])
-        plan["screens"], grounded_read = _bind_request(plan["screens"], question, changes)
-        if changes:
-            plan["adjusted"] = changes
-        if grounded_read:
-            plan.update(need=SHOW, mode="fixed", grounded_read=True)
-    except ModelError:
-        raise  # the model is unavailable; CodeAct would fail the same way
+        instruction = request(agent.state, matched, scope=scope, explain_code=decision.action == "explain_code")
+        plan = pick(agent.model, _base_messages(agent), instruction)
+        if decision.action != "explain_code":
+            plan = ground(plan, question)
+            changes = plan.get("adjusted", [])
+            plan["screens"], grounded_read = _bind_request(plan["screens"], question, changes)
+            if changes:
+                plan["adjusted"] = changes
+            if grounded_read:
+                plan.update(need=SHOW, mode="fixed", grounded_read=True)
     except (ValueError, TypeError, KeyError):
-        plan = {"need": INVESTIGATE, "mode": "codeact", "screens": [], "invalid": True}
+        agent.query_plan = {"screens": [], "invalid": True}
+        return {"status": "clarification", "message": "조회할 화면을 정하지 못했습니다. 확인할 대상이나 결과를 지정해 주세요."}
     agent.query_plan = plan
+    if not agent.state["run_id"]:
+        return agent.need_run()
+    if decision.action == "explain_code":
+        return _explain_displayed_code(agent, decision, question, plan)
     screens = plan["screens"]
     if screens:
         chosen = {screen["view"] for screen in screens}
@@ -644,7 +657,12 @@ def run(agent, decision):
             screen, include_pod = direct
             plan.update(need=SHOW, mode="fixed", grounded_read=True, screens=[screen])
             return _read_socket_owners(agent, decision, screen, include_pod)
-    if plan["mode"] == "codeact":
+    if plan["need"] == SHOW and not plan.get("grounded_read"):
+        explicit = lookup.selected_plan(question, screens)
+        if explicit is not None:
+            _record(agent, decision, "fixed", screens[0]["view"], {})
+            return lookup.run(agent, explicit)
+    if plan["need"] == INVESTIGATE:
         _record(agent, decision, "codeact", NO_VIEW, {})
         # The planned screens first: their digests are CodeAct's starting point.
         seed = []

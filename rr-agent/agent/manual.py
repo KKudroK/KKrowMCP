@@ -261,6 +261,8 @@ PICK_RULES = """[도구 고르기 규칙] [도구 고르기] 요청이 오면 �
 - kind·query는 질문에 그 종류나 검색어가 나올 때만 적는다(예: memfd 흔적 있어? → drift kind=memfd_fileless). 종류를 말하지 않은 질문에는 쓰지 않는다.
 - option도 질문이 해당 조건을 언급할 때만 적는다(소켓 필터 → sockets option=["filters"], 같은 토큰이 여러 파드에 있는지 → secrets option=["cross_pod","sightings"]). 포트를 지정한 질문에서 sockets·conntrack query는 포트 번호로 적는다.
 - 함수나 코드를 물으면 code 화면이고, 질문에 나온 함수 이름을 query에 그대로 적는다(예: main.main 코드 보여 줘 → code query=main.main).
+- 직전에 표시한 의사코드만 설명하는 요청(action=explain_code)은 code 한 화면과 show를 쓴다. 검색어는 붙이지 않는다.
+- 검색어 하나를 결과의 색인에서 전체 검색하라는 요청은 find 한 화면과 show를 쓴다.
 - pod 화면은 질문이 묻는 부분의 section을 적는다(통신=net, 프로세스=tree, 변조=drift, 세션=sessions, 비밀정보=secrets, 한 일=activities). 파드 전체 개요만 물으면 section 없이.
 - need는 show 또는 investigate.
   show: 고른 화면의 내용을 그대로 보여 주면 답이 되는 질문. 있는지·몇 개인지·목록·상세도 show. 화면이 여러 개여도, diff·between처럼 비교를 보여 주는 화면이어도 show.

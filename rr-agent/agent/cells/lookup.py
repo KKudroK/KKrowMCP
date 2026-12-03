@@ -1,4 +1,4 @@
-"""Explicit read-only requests that can be resolved without a model."""
+"""Scope exact read-only requests after a compatible screen is chosen."""
 import ipaddress
 import re
 import time
@@ -67,7 +67,7 @@ def process_selectors(question):
 
 
 def plan(question):
-    """A full match is required. Compound requests stay with the regular router."""
+    """Recognize exact conditions for a fixed lookup."""
     text = question.strip().rstrip("?!").strip()
     if match := _PATH_QUESTION.fullmatch(text):
         return {"screens": [_one("drift", query=match["path"])]}
@@ -114,6 +114,23 @@ def plan(question):
         return {"screens": [_one("secrets", kind="cloud_credential")], "whole_run": True}
     if re.fullmatch(r"분석\s*(?:다\s*)?끝났(?:어|나요)\?\s*(?:빠진\s*(?:데|곳)\s*(?:있어|있나요))", text):
         return {"status": True}
+    return None
+
+
+def selected_plan(question, screens):
+    """Keep typed lookup conditions within the screen selector's choice."""
+    prepared = plan(question)
+    if prepared is None:
+        return None
+    required = {screen["view"] for screen in prepared.get("screens", [])}
+    if prepared.get("compare"):
+        required = {"between"}
+    if prepared.get("external"):
+        required = {"indicators"}
+    if endpoint := prepared.get("endpoint"):
+        required = {endpoint["view"]}
+    if required and required <= {screen["view"] for screen in screens}:
+        return prepared
     return None
 
 
