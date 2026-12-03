@@ -119,9 +119,16 @@ KIND_WORDS = {
 
 # Words that ground options in the current question. Each key is a name in
 # rrudrok_cli.OPTIONS. That module assigns the command-line flags.
+# OPTION_WORDS name an option outright: code adds it when the model left it
+# out. OPTION_STEMS are short stems that only support an option the model
+# chose: an option narrows the rows, and on 12-03 the real router
+# (gpt-oss:20b) added unasked options in 5 of 82 questions ("bash 프로세스"
+# → --cred-differs), so a chosen option needs one stem in the question. The
+# stems are short on purpose, so other wording still counts ("패킷 필터",
+# "다른 노드랑", "여러 곳에서").
 OPTION_WORDS = {
-    "sockets": {"filters": ("소켓 필터", "소켓의 필터", "cbpf", "bpf 필터", "socket filter"),
-                "timewait": ("timewait", "time-wait", "time wait", "타임웨이트", "타임 웨이트")},
+    "sockets": {"filters": ("소켓 필터", "소켓의 필터", "cbpf", "bpf 필터", "패킷 필터", "socket filter"),
+                "timewait": ("timewait", "time-wait", "time_wait", "time wait", "타임웨이트", "타임 웨이트")},
     "secrets": {
         "cross_pod": ("여러 파드", "같은 토큰", "같은 자격증명", "파드 간", "cross-pod", "cross_pod"),
         "cross_node": ("여러 노드", "노드 간", "cross-node", "cross_node"),
@@ -138,6 +145,19 @@ OPTION_WORDS = {
     "namespaces": {"host": ("호스트 네트워크", "hostnetwork", "host network", "host-only")},
     "bindings": {"socket": ("소켓", "socket")},
 }
+OPTION_STEMS = {
+    "sockets": {"filters": ("필터", "bpf"), "timewait": ("time", "타임", "끊긴", "남은 연결")},
+    "secrets": {"cross_pod": ("여러", "다른 파드", "파드 간", "파드들", "같은", "곳"),
+                "cross_node": ("노드",),
+                "sightings": ("같은", "어디", "어느", "발견", "출현", "곳")},
+    "between": {"cross_node": ("노드",)},
+    "processes": {"unlinked": ("삭제", "지워", "지운", "unlinked"), "cred": ("권한", "자격", "uid", "cred")},
+    "drift": {"unlinked": ("삭제", "지워", "지운", "unlinked")},
+    "files": {"unlinked": ("삭제", "지워", "지운", "unlinked"), "cached": ("캐시", "cache")},
+    "namespaces": {"host": ("호스트", "host")},
+    "bindings": {"socket": ("소켓", "socket", "연결")},
+}
+
 # Screen titles the analyst reads (screens.TITLES) and words for them. When a
 # question names exactly one of these screens and the model chose another,
 # code adds the named one next to the model's screens (it replaces only an

@@ -91,6 +91,14 @@ class FirstLineTests(unittest.TestCase):
                                      {"status": "ok", "evidence": self.env(2), "grounded_conclusion": "네"}))
 
 
+class QuestionTextTests(unittest.TestCase):
+    def test_the_word_bearer_is_not_a_secret(self):
+        from agent.router import safe_text
+        self.assertEqual(safe_text("Bearer 토큰 있어?"), "Bearer 토큰 있어?")
+        self.assertNotIn("eyJhbGciOi", safe_text("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.e30.abc"))
+        self.assertIn("[REDACTED]", safe_text("password=hunter2"))
+
+
 class ExplanationNoteTests(unittest.TestCase):
     def test_a_dropped_explanation_is_said(self):
         result = _unexplained({"status": "ok", "notes": ["a"]}, "rejected")

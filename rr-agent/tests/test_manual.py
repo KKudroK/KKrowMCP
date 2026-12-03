@@ -96,9 +96,11 @@ class ManualTests(unittest.TestCase):
 
     def test_options_refer_to_the_current_question(self):
         cases = (
-            # 12-03: the model's options stay; a PID is never a port.
+            # 12-03: an option the question says nothing toward is dropped; a PID is never a port.
             ({"view": "sockets", "option": ["filters", "timewait"], "query": "4042"},
-             "PID 4042의 소켓 목록 보여 줘", {"view": "sockets", "option": ["filters", "timewait"]}),
+             "PID 4042의 소켓 목록 보여 줘", {"view": "sockets"}),
+            ({"view": "sockets", "option": ["filters"]}, "패킷 필터 걸린 소켓 있어?",
+             {"view": "sockets", "option": ["filters"]}),
             ({"view": "sockets", "option": ["unlinked"]},
              "3306 포트의 연결 보여 줘", {"view": "sockets", "query": "3306"}),
             ({"view": "pods"}, "페이지 캐시에 남은 삭제 파일 있어?",

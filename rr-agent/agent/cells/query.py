@@ -7,7 +7,7 @@ import re
 
 from mcp_server.rrudrok_cli import GLOBAL_FILTERS, OPTIONS, OPTION_LIMIT
 
-from ..manual import (KIND_WORDS, KINDS, MAX_SCREENS, NEEDS, OPTION_WORDS, PICK_RULES, POD_SECTIONS, QUERY_VIEWS,
+from ..manual import (KIND_WORDS, KINDS, MAX_SCREENS, NEEDS, OPTION_STEMS, OPTION_WORDS, PICK_RULES, POD_SECTIONS, QUERY_VIEWS,
                       RELATED_QUERIES, REMOVED_SCREENS, SELECTORS, VIEW_MANUAL, VIEW_WORDS, VIEWS)
 from ..router import NO_VIEW, RouteDecision
 from .lookup import comm_prefix, process_selectors
@@ -151,6 +151,8 @@ _PORT_VIEWS = ("sockets", "conntrack")
 _IP_QUERY_VIEWS = ("sessions", "activities", "between", "indicators")
 _PATH_QUERY_VIEWS = ("drift", "files", "open-files", "vmas")
 _PATH_LITERAL = re.compile(r"(?<![\w:/.])(/[A-Za-z0-9_~.%+-][A-Za-z0-9_~.%+/-]*)")
+_FILE_LITERAL = re.compile(r"(?<![\w./-])([A-Za-z0-9_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*\.(?:json|ya?ml|conf|cfg|ini|"
+                           r"toml|txt|log|sh|py|so|db|sqlite|pem|key|crt|env|state|tar|gz|zip|bin|preload))(?![\w./-])", re.I)
 _LIFECYCLE_IN_COMPOUND = {
     "live": re.compile(r"(?:실행\s*중인|살아\s*있는)\s+[a-z0-9_.-]{1,64}\s+프로세스"),
     "exited_slab": re.compile(r"(?:종료된|끝난)\s+[a-z0-9_.-]{1,64}\s+프로세스"),
@@ -209,6 +211,24 @@ def _ip_literal(text: str) -> str | None:
 
 def _option_named(view: str, option: str, text: str) -> bool:
     return any(_word_in(word, text) for word in OPTION_WORDS.get(view, {}).get(option, ()))
+
+
+_ADDRESS_LIKE = re.compile(r"^[0-9a-f:.\[\]/]+$", re.I)
+
+
+def _process_in_query(view: str, query) -> bool:
+    """A search word that cannot be what this screen searches, but reads as a process name."""
+    if not isinstance(query, str) or not _PROCESS_NAME.fullmatch(query):
+        return False
+    if view in _PORT_VIEWS:
+        return not (query.isdigit() or (_ADDRESS_LIKE.fullmatch(query) and any(c in query for c in ".:")))
+    if view in ("open-files", "vmas"):
+        return "/" not in query and "." not in query
+    return view == "bindings" and ":" not in query
+
+
+def _option_supported(view: str, option: str, text: str) -> bool:
+    return any(_word_in(word, text) for word in OPTION_STEMS.get(view, {}).get(option, ()))
 
 
 def _specific_view(text: str) -> str | None:
@@ -289,11 +309,13 @@ def _ground_selectors(screen: dict, question: str, text: str, changes: list[str]
     elif view in _IP_QUERY_VIEWS and not screen.get("query") and (address := _ip_literal(text)):
         screen["query"] = address
         changes.append(f"질문의 IP 주소로 조회({address})")
-    if view in _PATH_QUERY_VIEWS and not screen.get("query"):
+    if view in (*_PATH_QUERY_VIEWS, "activities") and not screen.get("query"):
         paths = list(dict.fromkeys(p.rstrip("?.!,") for p in _PATH_LITERAL.findall(question)))
-        if len(paths) == 1:
-            screen["query"] = paths[0]
-            changes.append(f"질문의 경로로 조회({paths[0]})")
+        names = [] if paths else list(dict.fromkeys(_FILE_LITERAL.findall(question)))
+        found = paths or names
+        if len(found) == 1:
+            screen["query"] = found[0]
+            changes.append(f"질문의 경로·파일 이름으로 조회({found[0]})")
     if not screen.get("query"):
         pattern = {"pods": _NAMESPACE, "find": _FIND_LITERAL}.get(view)
         if pattern is not None and (match := pattern.search(question)):
@@ -352,7 +374,10 @@ def _carried(previous) -> set:
     return found
 
 
-def ground(plan: dict, question: str, *, previous=(), basis: str = "") -> dict:
+_POD_SCOPED_QUERY_VIEWS = ("pods", "pod", "between", "find")
+
+
+def ground(plan: dict, question: str, *, previous=(), basis: str = "", pod: str | None = None) -> dict:
     """Keep the model's plan; check it against the question; note every change.
 
     The model chooses screens, kinds, options and search words by meaning.
@@ -378,7 +403,9 @@ def ground(plan: dict, question: str, *, previous=(), basis: str = "") -> dict:
     basis_text = text + " " + (basis or "").lower()
     carried = _carried(previous)
     whole = bool(_WHOLE_VIEW.search(text))
-    overview_only = all(s["view"] in _OVERVIEWS for s in plan["screens"])
+    # A pod dossier with no pod named or picked is no answer either: treat it as an overview.
+    overview_only = all(s["view"] in _OVERVIEWS or (s["view"] == "pod" and not pod and not s.get("section"))
+                        for s in plan["screens"])
     changes = []
     screens = []
     for screen in plan["screens"]:
@@ -397,15 +424,36 @@ def ground(plan: dict, question: str, *, previous=(), basis: str = "") -> dict:
                 screen.pop("kind")
                 changes.append(f"전체를 요청해 종류 조건(kind={kind}) 없이 조회")
         options = screen.get("option") or []
-        kept = [o for o in options
-                if _option_named(view, o, text) or (view, "option", o) not in carried]
+        # An option narrows the rows: the question has to say something toward it
+        # (a stem), and one carried over from the previous question needs its full word.
+        kept = [o for o in options if _option_named(view, o, text)
+                or (_option_supported(view, o, text) and (view, "option", o) not in carried)]
         if kept != options:
             dropped = ", ".join(o for o in options if o not in kept)
-            changes.append(f"직전 질문의 조건(option={dropped})은 이번 질문에 없어 빼고 조회")
+            changes.append(f"질문에 없는 조건(option={dropped})은 빼고 조회")
             if kept:
                 screen["option"] = kept
             else:
                 screen.pop("option", None)
+        query = screen.get("query")
+        if (pod and query and view not in _POD_SCOPED_QUERY_VIEWS and len(query) >= 3
+                and query.lower() in pod.lower()):
+            # The model put the pod the question names into the search word;
+            # the pod already scopes the read (12-03 EC2: "payment-dispatcher
+            # 파드 행위 기록" → activities --object payment-dispatcher).
+            screen.pop("query")
+            changes.append(f"파드 이름({query})은 검색어가 아니라 파드 범위로 조회")
+        query = screen.get("query")
+        moved = _process_in_query(view, query)
+        if moved:
+            # 12-03 EC2: the router put a process name into an IP or path search
+            # ("sockets --ip pkt-observer"). The name names the process instead.
+            screen.pop("query")
+            if "pid" in GLOBAL_FILTERS.get(view, ()) and not screen.get("process_comm"):
+                screen["process_comm"] = query
+                changes.append(f"검색어 {query}는 프로세스 이름으로 보고 그 프로세스로 조회")
+            else:
+                changes.append(f"이 화면의 검색어로 쓸 수 없는 값({query})은 빼고 조회")
         process = screen.get("process_comm")
         if process and not _query_named(process, basis_text):
             screen.pop("process_comm")
@@ -651,11 +699,13 @@ def run(agent, decision):
             plan = pick(agent.model, _base_messages(agent), instruction, combined=True)
         if decision.action != "explain_code":
             if plan.get("intent") == "deleted_files" and not any(s["view"] == "files" for s in plan["screens"]):
-                raise ValueError("Deleted-file intent requires a files view")
+                plan.pop("intent")  # 12-03 EC2: intent=deleted_files next to an activities-only plan
             memo_last = (agent.state.get("memo") or {}).get("last") or {}
             referenced = " ".join(str(item.get("label") or "") for item in
                                   (getattr(agent, "targets", None) or {}).get("items", ()))
-            plan = ground(plan, question, previous=memo_last.get("screens") or (), basis=referenced)
+            named_pod = ((getattr(agent, "targets", None) or {}).get("pod") or {}).get("label")
+            plan = ground(plan, question, previous=memo_last.get("screens") or (), basis=referenced,
+                          pod=named_pod or agent.state.get("focus", {}).get("pod_label"))
             changes = plan.get("adjusted", [])
             plan["screens"], grounded_read = _bind_request(plan["screens"], question, changes)
             if plan.get("intent") == "deleted_files":

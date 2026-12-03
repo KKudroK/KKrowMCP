@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -111,7 +112,10 @@ def _check(item, capabilities, contains=False):
     agent = SimpleNamespace(state={"run_id": RUN_ID, "question": question, "focus": {"pod": pod}},
                             targets={"pod_named": True} if pod else {}, call=call)
     raw = item.get("plan") or {"need": "show", "screens": [item["model"]]}
-    plan = query.ground(query.parse_plan(json.dumps(raw), combined="plan" in item), question)
+    # The pod the question names, as resolve would bind it (its label).
+    named = re.search(r"([A-Za-z0-9][A-Za-z0-9.-]*)\s*(?:파드|pod)", question) if pod else None
+    plan = query.ground(query.parse_plan(json.dumps(raw), combined="plan" in item), question,
+                        pod=named[1] if named else None)
     result = query_fixed.run_screens(agent, plan["screens"])
     commands = service.cli.commands
     actual = Counter(map(_signature, displayed))

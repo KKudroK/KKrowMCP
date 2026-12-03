@@ -39,7 +39,9 @@ _FIELD_ORDER = ("understood", "scope", "route", "action", "refs", "mentions", "a
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _POD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)?$")
 _PATH = re.compile(r"(?:[A-Za-z]:[\\/][^\s\"']+|/(?:data|home|opt|evidence|tmp|run|var)/[^\s\"']*)")
-_SECRET = re.compile(r"(?i)(?:bearer\s+\S+|(?:api[_-]?key|password|token)\s*[=:]\s*\S+)")
+# A bearer value is a token, not a word: "Bearer 토큰 있어?" reached the router as
+# "[REDACTED] 있어?" and was planned as find query=REDACTED (12-03 EC2).
+_SECRET = re.compile(r"(?i)(?:bearer\s+[A-Za-z0-9._~+/=-]{12,}|(?:api[_-]?key|password|token)\s*[=:]\s*\S+)")
 
 
 def safe_text(value: str) -> str:
