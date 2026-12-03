@@ -35,9 +35,15 @@ _CODE = re.compile(rf"(?P<comm>{_NAME})의\s+(?P<name>[A-Za-z_][\w./*()\-]+)\s+(
 _BINDINGS = re.compile(rf"(?P<comm>{_NAME})(?:의)?\s+Go\s+객체가\s+잡고\s+있는\s+소켓{_SHOW}", re.I)
 _COMPARE = re.compile(rf"노드(?:끼리|\s*간)\s+통신\s*관계{_SHOW}\s*\(?(?P<run>[\w.+-]{{1,96}})(?:과|와)\s+비교\)?")
 _STAGE = re.compile(r"s\d+|t(?:plus|\+)\d+", re.I)
-_DESTINATION = re.compile(rf"(?<![\w.:\[])({_ADDRESS})\s*(?:으로|로|에)\s*", re.I)
-_POD_SOURCE = re.compile(r"(?<![\w/.-])([a-z0-9][a-z0-9/.-]*)"
-                         r"(?:의?\s+(?:파드|pod)\s*(?:ip|주소)?)?(?:에서|로부터)\s*$", re.I)
+_DESTINATION = re.compile(rf"(?<![\w.:\[])({_ADDRESS})\s*(?:으?로(?!부터)|에(?!서))\s*", re.I)
+_IP_TOKEN = re.compile(rf"(?<![\w.:%/])({_ADDRESS})(?![A-Za-z0-9.:%/])", re.I)
+_ENDPOINT_EXCLUSION = re.compile(r"말고|대신|아닌|제외|비교|보고서|삭제|재분석|들어온|받은\s*연결|수신\s*연결", re.I)
+_NETWORK_VIEWS = frozenset({"sockets", "conntrack", "sessions", "activities"})
+_POD_SOURCE_WORDS = (r"(?<![\w/.-])([a-z0-9][a-z0-9/.-]*)"
+                     r"(?:의?\s+(?:파드|pod)\s*(?:ip|주소)?)?(?:에서|로부터)")
+_POD_SOURCE = re.compile(_POD_SOURCE_WORDS + r"\s*$", re.I)
+_EMBEDDED_POD_SOURCE = re.compile(_POD_SOURCE_WORDS + r"(?=[\s,]|$)", re.I)
+_ENGLISH_POD_SOURCE = re.compile(r"\bfrom\s+(?:the\s+)?pod\s+([a-z0-9][a-z0-9/.-]*)\s+to\s*$", re.I)
 _PREVIOUS_PROCESS = re.compile(r"(?:방금|아까|직전(?:에)?)\s*(?:본|확인한|보여\s*준)?\s*프로세스")
 _OUTBOUND = ["outbound", "request", "client", "send", "write"]
 
@@ -274,23 +280,85 @@ def _endpoint_pod(agent, origin, selected):
     return uid, (node, str(address))
 
 
+def _ip_value(value):
+    if not isinstance(value, str) or "%" in value:
+        return None
+    try:
+        return str(ipaddress.ip_address(value.rstrip(".").strip("[]")))
+    except ValueError:
+        return None
+
+
+def _source_pod(text):
+    origin = _POD_SOURCE.search(text) or _ENGLISH_POD_SOURCE.search(text)
+    explicit = bool(origin or re.search(r"(?:파드|pod)\s*(?:ip|주소)?\s*(?:에서|로부터)$", text, re.I))
+    return origin[1] if origin else None, explicit
+
+
+def is_explicit_delivery(question, *, screens):
+    """Distinguish a scoped literal transfer request from an HTTP or socket read."""
+    match = _ENDPOINT.fullmatch(question.strip().rstrip("?!").strip())
+    return bool(match and match["request"].startswith(("유출", "전송")) and _ip_value(match["ip"])
+                and any(screen.get("view") in _NETWORK_VIEWS for screen in screens))
+
+
+def network_delivery(agent, question, *, screens=()):
+    """Resolve a scoped destination and inspect separate connection and delivery evidence."""
+    from .query import _ports
+    from .query_fixed import explicit_pids
+
+    run_id = agent.state["run_id"]
+    if not run_id:
+        return agent.need_run()
+    clarification = {"status": "clarification", "message": "조회할 전송 대상 IP를 하나 지정해 주세요."}
+    if _ENDPOINT_EXCLUSION.search(question) or (screens and not any(s.get("view") in _NETWORK_VIEWS for s in screens)):
+        return clarification
+    if _ports(question) or explicit_pids(question):
+        return {"status": "clarification",
+                "message": "전송 근거는 목적지 IP와 출발 파드 범위로 확인할 수 있습니다. 이 범위로 조회할까요?"}
+
+    mentions = [(ip, match) for match in _IP_TOKEN.finditer(question) if (ip := _ip_value(match[1]))]
+    # Bind numbered references to the current screen. An older screen can still be
+    # present in resolver targets when this turn also switches runs.
+    current_items = (agent.state.get("memo") or {}).get("items", [])
+    targets = getattr(agent, "targets", None) or {}
+    references = {_ip_value((item.get("target") or {}).get("ioc")) for item in targets.get("items", [])
+                  if item in current_items and item.get("run_id", run_id) == run_id}
+    addresses = {ip for ip, _ in mentions} | (references - {None})
+    if len(addresses) != 1:
+        return clarification
+
+    before, after = question, ""
+    if mentions:
+        _, destination = mentions[0]
+        before, after = question[:destination.start()], question[destination.end():]
+        if re.search(r"\bsource(?:\s+ip)?\s*[:=]?\s*$", before, re.I) or re.match(r"\s*(?:에서|으?로부터)", after):
+            return clarification
+    origin, explicit_source = _source_pod(before.rstrip())
+    named_sources = set(_EMBEDDED_POD_SOURCE.findall(before + " " + after))
+    if origin:
+        named_sources.add(origin)
+    if len(named_sources) > 1 or re.search(r"\bfrom\b", after, re.I) or (
+            not explicit_source and not named_sources and re.search(r"\bfrom\b", before, re.I)):
+        return {"status": "clarification", "message": "연결의 출발 파드를 하나 지정해 주세요."}
+    if named_sources:
+        origin, explicit_source = named_sources.pop(), True
+    return _read_network_endpoint(agent, addresses.pop(), origin=origin, pod_source=explicit_source,
+                                  owner=False, previous=False, http=True, send=True, tcp=True)
+
+
 def contextual_endpoint(agent, question, *, screens=()):
     """Use a chosen network view to satisfy explicit follow-ups after routing."""
-    from mcp_server.service import MAX_SCAN_SECONDS
-    from ..resolve import pod_scope
-    from .query_fixed import checked_rows, expected_check
-
-    if not any(s.get("view") in {"sockets", "conntrack", "sessions", "activities"} for s in screens):
+    if not any(s.get("view") in _NETWORK_VIEWS for s in screens):
         return None
-    if re.search(r"말고|대신|아닌|제외|비교|보고서|삭제|재분석|들어온|받은\s*연결|수신\s*연결", question):
+    if _ENDPOINT_EXCLUSION.search(question):
         return None
     destinations = list(_DESTINATION.finditer(question))
     if len(destinations) != 1:
         return None
     dest = destinations[0]
-    try:
-        ip = str(ipaddress.ip_address(dest[1].strip("[]")))
-    except ValueError:
+    ip = _ip_value(dest[1])
+    if ip is None:
         return None
     text = question[dest.end():]
     previous = bool(_PREVIOUS_PROCESS.search(text))
@@ -298,25 +366,31 @@ def contextual_endpoint(agent, question, *, screens=()):
     http = bool(re.search(r"\bhttp\s*(?:요청|세션)", text, re.I))
     send = bool(re.search(r"(?:데이터\s*)?전송|유출", text))
     connection = bool(re.search(r"\bTCP\b|연결|소켓", text, re.I))
-    origin_text = question[:dest.start()].rstrip()
-    origin = _POD_SOURCE.search(origin_text)
-    names_pod_source = bool(origin or re.search(r"(?:파드|pod)\s*(?:ip|주소)?\s*(?:에서|로부터)$", origin_text, re.I))
+    origin, names_pod_source = _source_pod(question[:dest.start()].rstrip())
     if not (connection and (owner and (previous or names_pod_source) or http and send)):
         return None
+    return _read_network_endpoint(agent, ip, origin=origin, pod_source=names_pod_source, owner=owner,
+                                  previous=previous, http=http, send=send, tcp=bool(re.search(r"\bTCP\b", text, re.I)))
+
+
+def _read_network_endpoint(agent, ip, *, origin, pod_source, owner, previous, http, send, tcp):
+    from mcp_server.service import MAX_SCAN_SECONDS
+    from ..resolve import pod_scope
+    from .query_fixed import checked_rows, expected_check
 
     run_id = agent.state["run_id"]
     selected, scope = pod_scope(agent)
-    if names_pod_source and scope.get("pinned"):
+    if pod_source and scope.get("pinned"):
         selected = None
-    pod_uid, source = _endpoint_pod(agent, origin[1] if origin else None, selected) if names_pod_source or selected else (None, None)
-    if (names_pod_source or selected) and pod_uid is None:
+    pod_uid, source = _endpoint_pod(agent, origin, selected) if pod_source or selected else (None, None)
+    if (pod_source or selected) and pod_uid is None:
         return {"status": "clarification", "message": "연결의 출발 파드를 하나 지정해 주세요."}
 
     deadline = time.monotonic() + MAX_SCAN_SECONDS
     results = []
     checks = []
     compound = http and send
-    tcp_scope = {"kind": "tcp"} if re.search(r"\bTCP\b", text, re.I) else {}
+    tcp_scope = {"kind": "tcp"} if tcp else {}
     roles = {"sockets": "tcp_socket" if tcp_scope else "view",
              "conntrack": "tcp_conntrack" if tcp_scope else "view",
              "sessions": "http_request", "activities": "send_activity"}
@@ -441,6 +515,41 @@ def _compare(agent, alias):
         left, right = (check["count"] for check in checks)
         notes.append(f"관측 행 {left} → {right}건 (차이 {right - left:+d}건).")
     return {**_combine([a, b], notes=notes), "answer_checks": checks}
+
+
+def clarify_code_candidates(result, question):
+    """For an ambiguous, process-specific pseudocode lookup, keep real numbered references."""
+    if not re.search(r"의사코드|\bpseudocode\b", question, re.I):
+        return result
+    env = _evidence(result)
+    if not env or env.get("view") != "code" or not isinstance(env.get("data"), list):
+        return result
+    digest = env.get("digest") or {}
+    count = digest.get("same_name")
+    selector = env.get("selector") or {}
+    if not selector.get("process_comm") or type(count) is not int or count < 2:
+        return result
+    from ..screens import display_rows, render_screen
+
+    # Use the same row order as the ordinary display so selecting a numbered
+    # candidate will point to the actual recovered unit in the next turn.
+    candidate_table = {key: value for key, value in digest.items() if key != "same_name"}
+    rendered, displayed = render_screen({**env, "digest": candidate_table})
+    if displayed == 0:
+        return result
+    rows = [row for _, row in display_rows(env)]
+    pids = [row["host_pid"] for row in rows if type(row.get("host_pid")) is int]
+    choice = "PID를 지정하거나 화면의 번호로 골라 주세요."
+    if len(set(pids)) < len(pids):
+        nodes = [f"{index}번 {safe_text(row['node_id'])[:64]}" for index, row in enumerate(rows, 1)
+                 if isinstance(row.get("node_id"), str) and row["node_id"]]
+        choice = "같은 PID를 가진 후보가 있어 화면의 번호로 골라 주세요."
+        if nodes:
+            choice += " 후보 노드: " + " · ".join(nodes) + "."
+    message = (f"같은 함수 후보가 {count}개입니다. 어느 PID에서 복원한 함수를 볼까요? "
+               + choice + " 예: 1번 의사코드 보여 줘.")
+    return {**result, "status": "clarification", "clarification_kind": "code_unit",
+            "message": message + "\n\n" + rendered}
 
 
 def run(agent, lookup):

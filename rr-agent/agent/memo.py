@@ -38,7 +38,7 @@ _KINDS = {"drift": "변조 흔적", "sessions": "세션", "pods": "파드", "pod
 _ID_KEYS = ("drift_id", "session_id", "relation_id", "secret_id", "activity_id", "indicator_id", "unit_id",
             "process_key", "node_name")
 _EXTRA_KEYS = ("comm", "host_pid", "drift_kind", "protocol", "confidence", "wire")
-_MODES = {"fixed": "고정", "codeact": "CodeAct"}
+_MODES = {"fixed": "고정", "evidence": "근거 설명", "codeact": "CodeAct"}
 _STATUS = {"ok": "성공", "error": "오류", "clarification": "되물음", "approval_required": "승인 대기",
            "running": "진행 중", "started": "시작됨", "complete": "완료", "cancelled": "취소", "denied": "거절"}
 
@@ -201,6 +201,8 @@ def update(state: dict, question: str, decision, result: dict, message: str, sou
                     "status": status if isinstance(status, str) else None}
     memo["asked"] = ({"question": clean(message, 160), "route": decision.route, "action": decision.action}
                      if status == "clarification" and decision is not None and decision.route != "none" else None)
+    if memo["asked"] and result.get("clarification_kind") == "code_unit":
+        memo["asked"].update(kind="code_unit", run_id=state.get("run_id"))
     items = screen_items(result, message, source)
     # A question asked back, an error or an approval prompt keeps the last list.
     if items or status not in ("clarification", "error", "approval_required"):

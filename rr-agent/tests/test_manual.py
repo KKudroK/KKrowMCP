@@ -35,12 +35,15 @@ class ManualTests(unittest.TestCase):
             for option in options:
                 self.assertIn(option, manual.VIEW_MANUAL)
 
-    def test_router_and_tool_choice_share_one_prefix_with_both_manuals(self):
+    def test_router_uses_compact_guide_and_codeact_uses_detailed_manual(self):
         import inspect
         from agent.cells import query_codeact
-        from agent.router import _SYSTEM
-        for part in (manual.ROUTE_MANUAL, manual.VIEW_MANUAL, manual.PICK_RULES):
-            self.assertIn(part, _SYSTEM)
+        from agent.router import _PLAN_GUIDE, _SYSTEM
+        self.assertIn(manual.ROUTE_MANUAL, _SYSTEM)
+        self.assertIn(_PLAN_GUIDE, _SYSTEM)
+        self.assertLess(len(_PLAN_GUIDE.encode()), len(manual.VIEW_MANUAL.encode()))
+        for view in manual.VIEWS:
+            self.assertIn(view, _PLAN_GUIDE)
         self.assertIn("VIEW_MANUAL", inspect.getsource(query_codeact.run))
 
     def test_the_need_choice_does_not_reuse_prompt_words(self):
@@ -52,7 +55,7 @@ class ManualTests(unittest.TestCase):
         self.assertNotIn("분석", request({"run_id": "r1", "focus": {}}))
 
     def test_commands_are_chosen_before_the_need(self):
-        self.assertEqual(list(schema()["properties"]), ["screens", "need"])
+        self.assertEqual(list(schema()["properties"])[:2], ["screens", "need"])
         self.assertEqual(schema()["required"], ["screens", "need"])
         self.assertEqual(schema()["properties"]["screens"]["maxItems"], manual.MAX_SCREENS)
 

@@ -271,14 +271,24 @@ class InvestigationAgent:
             return decision, lookup.run(self, prepared)
         if not self.offline:
             memo.load_catalog(self)  # once per session; real names for the memo
-            self.step("질문 해석 중 (모델: 어느 칸인지)")
+            self.step("질문 해석과 실행 계획 선택 중 (모델)")
         decision = self.router.route(question, self.state)
+        from .resolve import code_candidate_selection
+        candidate = code_candidate_selection(self.state, question)
+        if candidate is not None:
+            # The model heard the reply; a displayed candidate determines the actual unit.
+            decision = RouteDecision("query", refs=[candidate] if candidate else [],
+                                     ask_back=None if candidate else "직전 함수 후보의 번호나 유일한 PID를 골라 주세요.",
+                                     plan={"screens": [{"view": "code"}], "need": "show"})
         self.state["route"] = decision.route
         self._decision = decision
         if decision.scope != "project":
             return resolve(self, decision)
         if decision.confidence < self.service.config.model.confidence_threshold or decision.ask_back:
-            return decision, {"status": "clarification", "message": decision.ask_back or "어떤 대상과 결과를 볼까요?"}
+            result = {"status": "clarification", "message": decision.ask_back or "어떤 대상과 결과를 볼까요?"}
+            if candidate == "":
+                result["clarification_kind"] = "code_unit"
+            return decision, result
         if decision.route == "ioc" and not re.search(r"평판|reputation|ioc|외부.*조회|lookup", question, re.I):
             return decision, {"status": "clarification", "message": "외부 평판 조회를 원하시는지 명시해 주세요. 전송할 지표는 승인 전에 보여드립니다."}
         if decision.route == "report" and not re.search(r"보고서|리포트|\breport\b(?!-api)|pdf|html", question, re.I):
@@ -288,8 +298,7 @@ class InvestigationAgent:
 
     def _execute_cell(self, decision):
         from .cells import analyze, ioc, query, report, server
-        # The query cell asks the model what the question needs (show/investigate)
-        # and which screens, continuing the router conversation.
+        # The query cell grounds the router's proposed reads against resolved targets.
         handler = {"server": server, "analyze": analyze, "ioc": ioc, "report": report,
                    "query": query}[decision.route]
         # The answer node turns every cell result into the analyst-facing text.
