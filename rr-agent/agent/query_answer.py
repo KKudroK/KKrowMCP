@@ -256,6 +256,22 @@ def _merge(first, later):
     return combined
 
 
+_UNEXPLAINED = {
+    "model_error": "설명 문장을 만들지 못해(모델 오류) 확인한 결과만 보여 드립니다.",
+    "invalid_reply": "설명 문장의 형식이 맞지 않아 확인한 결과만 보여 드립니다.",
+    "rejected": "설명 문장이 근거 값과 맞지 않아 쓰지 않고, 확인한 결과만 보여 드립니다.",
+}
+
+
+def _unexplained(result, reason):
+    """The analyst asked for an explanation and gets only rows: say so (12-03).
+
+    The reason also goes to the result, so evaluations count how often the
+    model's explanation is dropped."""
+    notes = [*(result.get("notes") or ()), _UNEXPLAINED[reason]]
+    return {**result, "notes": notes, "explanation": reason}
+
+
 def respond(agent, plan, result, *, follow_up=None, codeact=None):
     """At most one bounded follow-up; retain original tool evidence on model failures."""
     if result.get("status") not in {"ok", "limited"} or agent.model is None:
@@ -290,12 +306,12 @@ def respond(agent, plan, result, *, follow_up=None, codeact=None):
         try:
             reply = json.loads(agent.model.chat(messages, _schema(list(sources), allow_follow_up, allow_codeact)))
         except (ModelError, ValueError, TypeError):
-            return result
+            return _unexplained(result, "model_error")
         if not isinstance(reply, dict) or set(reply) != {"kind", "text", "facts", "counts", "lookup"}:
-            return result
+            return _unexplained(result, "invalid_reply")
         if reply["kind"] == "answer":
             conclusion = _accepted_text(agent, plan, result, reply, sources, findings)
-            return {**result, "grounded_conclusion": conclusion} if conclusion else result
+            return {**result, "grounded_conclusion": conclusion} if conclusion else _unexplained(result, "rejected")
         if reply["text"] != "" or reply["facts"] != [] or reply["counts"] != []:
             return result
         if reply["kind"] == "codeact" and allow_codeact and reply["lookup"] is None:

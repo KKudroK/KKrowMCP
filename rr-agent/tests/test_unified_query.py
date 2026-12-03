@@ -55,8 +55,10 @@ class UnifiedQueryTests(unittest.TestCase):
         args = self.service.call.call_args.args[1]
         self.assertEqual((args["view"], args["option"]), ("files", ["unlinked"]))
 
-    def test_explicit_transfer_does_not_collapse_to_http_only_plan(self):
-        self.model.chat.side_effect = [self.routing({"need": "show", "screens": [{"view": "sessions"}]})]
+    def test_planned_transfer_reads_connection_http_and_send_separately(self):
+        # 12-03: the router's intent decides; no sentence rule upgrades a sessions-only plan.
+        self.model.chat.side_effect = [self.routing({"need": "explain", "screens": [{"view": "sessions"}],
+                                                     "intent": "network_delivery"})]
 
         with patch("agent.query_answer.respond", side_effect=lambda agent, plan, result, **kw: result) as respond:
             result = self.agent.handle("192.0.2.71로 전송한 기록 보여 줘")

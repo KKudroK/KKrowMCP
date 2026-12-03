@@ -17,14 +17,6 @@ _PID_LABELS = (
     re.compile(rf"(?<![\w-])(?:host\s+)?pid\b\s*[:=]?\s*`?([1-9][0-9]{{0,9}}){_PID_END}", re.I),
     re.compile(r"(?<![\w.:/])([1-9][0-9]{0,9})\s*(?:번\s*)?pid\b", re.I),
 )
-_OWNER = re.compile(
-    r"(?<![\w./-])([A-Za-z_][A-Za-z0-9_.-]{1,63})"
-    r"(?:에\s*붙은|가\s*(?:열고\s*있는|연\s*파일)|의\s+(?:c?bpf|필터|(?:go\s+)?객체)|"
-    r"\s+(?:go\s+객체|(?:프로세스\s+)?c?bpf))",
-    re.I,
-)
-
-
 def expected_check(role, args):
     """Keep the requested scope independently of the returned evidence."""
     return {"role": role, "run_id": args["run_id"], "view": args["view"],
@@ -147,12 +139,11 @@ def _process_scope(agent, args, process_comm=None, *, infer_pid=True):
     if pids:
         args["pid"] = pids.pop()
         return None
-    if view not in {"bindings", "open-files"} and not (view == "sockets" and "filters" in args.get("option", ())):
+    # The process the model named for this screen (plan "process"); a code
+    # screen keeps its own candidate handling (service._code).
+    if not process_comm or view == "code":
         return None
-    names = [process_comm] if process_comm else list(dict.fromkeys(_OWNER.findall(question)))
-    if len(names) != 1:
-        return None
-    process_name = names[0]
+    process_name = process_comm
     from .lookup import comm_prefix
     comm = comm_prefix(process_name)
     match = agent.call("find_rows", {"run_id": args["run_id"], "view": "processes", "query": comm,

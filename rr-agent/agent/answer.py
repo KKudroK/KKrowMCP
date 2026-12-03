@@ -28,6 +28,55 @@ _CLAIMS = {"확정": ("confirm", "확정"), "확실": (), "입증": (), "증명"
            "confirmed": ("confirm",), "verified": ("verif",), "proven": ("prove",), "definitely": (),
            "certainly": ()}
 _QUERY_FAILED_NOTE = "조회에 실패한 것이라 '결과 없음'으로 판단하면 안 됩니다."
+# A question that asks whether something exists, or how many: the router's
+# plan says so (plan.ask); these endings are the fallback without a model.
+_ASKS_EXISTS = re.compile(r"있(?:어|나|니|나요|어요|습니까|는지|을까)\s*[?？]?\s*$|\bany\b|\bexist", re.I)
+_ASKS_COUNT = re.compile(r"몇\s*(?:개|건|명|번|곳)|how many", re.I)
+
+
+def first_line(question: str, plan: dict | None, result: dict) -> str | None:
+    """The answer to an existence or count question, before the rows that show it.
+
+    Written by code from the whole-result counts (digest), never by the
+    model: "helper 프로세스 있어?" got only the process list (12-03)."""
+    if result.get("status") not in ("ok", "limited") or result.get("grounded_conclusion"):
+        return None
+    ask = (plan or {}).get("ask")
+    if ask not in ("exists", "count"):
+        ask = "count" if _ASKS_COUNT.search(question or "") else "exists" if _ASKS_EXISTS.search(question or "") else None
+    if ask is None:
+        return None
+    envelopes = result.get("evidence")
+    envelopes = [envelopes] if isinstance(envelopes, dict) else envelopes if isinstance(envelopes, list) else []
+    from .screens import TITLES, display_rows, line
+    counts = []
+    for env in envelopes:
+        digest = env.get("digest") if isinstance(env, dict) else None
+        if not isinstance(digest, dict) or type(digest.get("total")) is not int or env.get("view") in ("summary", "pod"):
+            return None
+        lower_bound = bool(digest.get("partial") and not digest.get("known_total")) or bool(env.get("truncated"))
+        counts.append((TITLES.get(env.get("view"), env.get("view")), digest["total"], lower_bound, env))
+    if not counts:
+        return None
+    unsure = result.get("status") == "limited" or bool(result.get("failed"))
+
+    def amount(total, lower):
+        return f"{total}건 이상" if lower else f"{total}건"
+
+    if ask == "count":
+        text = " · ".join(f"{title} {amount(total, lower)}" for title, total, lower, _ in counts) + "입니다."
+        return text + (" 일부 조회에 제한이 있었습니다." if unsure else "")
+    found = [(title, total, lower, env) for title, total, lower, env in counts if total > 0]
+    if found:
+        text = "네, " + " · ".join(f"{title} {amount(total, lower)}" for title, total, lower, _ in found) + " 있습니다."
+        if len(found) == 1:
+            rows = [row for _, row in display_rows(found[0][3])]
+            if rows:
+                text += " 첫 항목: " + line(found[0][3].get("view"), rows[0])
+        return text
+    if unsure or any(lower for _, _, lower, _ in counts):
+        return "이 조건으로는 찾지 못했지만, 일부만 확인한 결과라 없다고 단정할 수 없습니다."
+    return "아니요, 이 조건으로 확인된 항목이 없습니다."  # the screen adds the collection-scope caution
 
 _MODEL_ERRORS = {
     "timeout": "모델 응답이 제한 시간 안에 오지 않았습니다. CPU에서는 첫 질문에 모델을 올리느라 오래 걸릴 수 있으니 잠시 뒤 다시 물어봐 주세요.",
@@ -89,7 +138,6 @@ _RULES = (
      lambda c: "결과가 너무 커서 읽지 않았습니다. 파드나 개수로 범위를 좁혀서 다시 물어봐 주세요."),
     (r"Analysis incomplete",
      lambda c: "분석 결과가 아직 다 저장되지 않았습니다"
-               + (" (ATT&CK 판정 전)" if "ATT&CK" in c["raw"] else "")
                + ". 분석이 끝났는지 상태를 확인하고, 끝났는데도 같으면 그 rrudrok 버전으로 다시 분석해야 합니다."),
     # A result written by an older rrudrok (12-02 EC2: every v10 run after 27204e2).
     (r"Catalog schema v(\d+) is not supported",
@@ -311,6 +359,8 @@ class AnswerNode:
             return str(result.get("message", "")), "fixed"
         conclusion = result.get("grounded_conclusion")
         prefix = f"{conclusion}\n\n" if status in ("ok", "limited") and isinstance(conclusion, str) and conclusion else ""
+        if not prefix and (answer := first_line(question, getattr(self.agent, "query_plan", None), result)):
+            prefix = answer + "\n\n"
         if result.get("answer_findings"):
             matched = (getattr(self.agent, "targets", None) or {}).get("matched") or []
             notes = ["이름 확인: " + ", ".join(matched)] if matched else []

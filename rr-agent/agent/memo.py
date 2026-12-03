@@ -184,8 +184,26 @@ def screen_items(result: dict, message: str = "", source: str | None = None) -> 
 
 
 # ---- update after each turn ---------------------------------------------------
+def _plan_screens(screens) -> list:
+    """The conditions the last plan used: code checks the next plan against
+    them (a condition carried over from this question), never shown to the model."""
+    kept = []
+    for screen in screens or ():
+        if not isinstance(screen, dict) or not isinstance(screen.get("view"), str):
+            continue
+        item = {"view": screen["view"]}
+        for key in ("kind", "query"):
+            if isinstance(screen.get(key), str):
+                item[key] = screen[key][:200]
+        options = [o for o in screen.get("option") or () if isinstance(o, str)]
+        if options:
+            item["option"] = options[:2]
+        kept.append(item)
+    return kept[:3]
+
+
 def update(state: dict, question: str, decision, result: dict, message: str, source: str | None,
-           *, same_turn: bool = False) -> None:
+           *, same_turn: bool = False, screens=None) -> None:
     """same_turn: the y/N answer to an approval finishes the turn that asked it."""
     memo = state.setdefault("memo", empty())
     previous = (memo.get("last") or {}).get("question")
@@ -198,7 +216,8 @@ def update(state: dict, question: str, decision, result: dict, message: str, sou
     memo["last"] = {"question": clean(question, 120),
                     "route": getattr(decision, "route", None), "mode": getattr(decision, "mode", None),
                     "view": shown, "action": getattr(decision, "action", None),
-                    "status": status if isinstance(status, str) else None}
+                    "status": status if isinstance(status, str) else None,
+                    "screens": _plan_screens(screens) if getattr(decision, "route", None) == "query" else []}
     memo["asked"] = ({"question": clean(message, 160), "route": decision.route, "action": decision.action}
                      if status == "clarification" and decision is not None and decision.route != "none" else None)
     if memo["asked"] and result.get("clarification_kind") == "code_unit":

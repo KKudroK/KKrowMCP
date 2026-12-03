@@ -11,7 +11,7 @@ cd rr-agent
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install .
-ollama pull qwen3:0.6b
+ollama pull gpt-oss:20b   # config.toml의 모델. qwen3:0.6b는 가벼운 시험용
 docker build -t rr-codeact-runner:1 sandbox
 rr-agent --config ./config.toml --mcp
 ```
@@ -75,6 +75,8 @@ rr> 보고서 pdf로 만들어 줘
 `/case`, `/use`, `/pod`는 대화의 선택을 바꾼다. 새 세션에서는 다시 선택한다. `/clear`로 초기화하고 `/quit`으로 종료한다.
 
 온라인 CLI에서 자연어 질문은 맥락 메모를 읽는 라우터를 먼저 거친다. 라우터는 `query`에서 조회 계획을 함께 고르고, 다른 경로에서는 작업을 고른다. `/use`, `/pod` 같은 CLI 명령은 앱이 처리한다. rrudrok `show` 화면과 허용되는 `kind`·`query`·`section`·`option`은 `agent/manual.py`에 정의한다.
+
+질문의 뜻은 모델이 정한다. 라우터가 한 번의 호출로 칸과 조회 계획(화면·kind·query·option, 대상 프로세스 `process`, 질문 형태 `ask`, 비교할 run `compare`)을 고르고, 코드는 그 계획을 **검사만** 한다. 화면에 없는 조건, 질문이나 가리킨 행에 없는 검색어·프로세스 이름, 직전 질문에서 새어 들어온 조건만 빼고, 질문이 직접 말한 화면은 모델의 화면 옆에 더한다. 단어 목록으로 모델의 조건을 지우거나 특정 문장 하나에만 맞춘 규칙으로 계획을 바꾸지 않는다(12-03). `있어?`·`몇 개야?` 질문에는 전체 건수로 첫 줄 답을 먼저 쓴다. 다른 시점과 비교하면(`S0 때보다 늘었어?`) 같은 화면을 두 run에서 읽어 건수를 나란히 보여 준다.
 
 화면마다 허용된 `option`을 최대 두 개 전달한다. 예를 들어 소켓 필터는 `sockets --filters`, 같은 토큰이 여러 파드에 보였는지는 `secrets --cross-pod --sightings`로 조회한다. 데이터 버퍼·카빙 조각·런타임 객체 화면은 유형과 출처 등 구조화된 메타데이터만 반환한다.
 
@@ -176,7 +178,7 @@ python scripts/scenario_check.py --config config.toml --run RUN_ID --out scenari
 
 `deploy/setup_ec2.sh`와 `deploy/preflight.py`는 Ubuntu에서 환경을 확인한다. 설치 스크립트는 기본 읽기 전용이며 `--apply`일 때만 적용한다. Docker는 새 브리지나 iptables 규칙을 만들지 않고, Ollama는 loopback과 CPU 실행으로 제한한다. 기존 K3s의 bundled containerd, 사용자 그룹, 보안 그룹을 변경하지 않는다.
 
-모델 예산은 `--model qwen3:1.7b --ollama-memory 4G --ollama-cpus 2`처럼 명시할 수 있다. 이는 Ollama의 예산이며 CodeAct 컨테이너는 계속 1CPU·512MB다. CPU 서버에서 긴 코드 생성이 필요하면 서버 설정의 `[model] timeout_s = 180`으로 응답 대기를 조정한다. 기본값은 90초이며 정수 1~300초만 허용한다. 컨테이너 실행 시간 제한은 60초다.
+모델 예산은 기본 `--model gpt-oss:20b --ollama-memory 16G --ollama-cpus 4`(r7i.xlarge)이며, 시험용으로 `--model qwen3:1.7b --ollama-memory 4G --ollama-cpus 2`처럼 바꿀 수 있다. 이는 Ollama의 예산이며 CodeAct 컨테이너는 계속 1CPU·512MB다. CPU 서버에서 긴 코드 생성이 필요하면 서버 설정의 `[model] timeout_s = 180`으로 응답 대기를 조정한다. 기본값은 90초이며 정수 1~300초만 허용한다. 컨테이너 실행 시간 제한은 60초다.
 
 `deploy/install_collectors.sh`는 고정 해시의 실제 PodDump·KernelDump를 설치한다. `deploy/build_rrudrok.sh`는 별도로 검증한 f5a46fe 소스와 Rust 1.97.1로 Linux 실행 파일을 빌드한다. 현재 커널의 디버그 패키지가 일반 저장소에 없었던 2026-11-24 배포에는 `deploy/complete_symbols.sh`를 사용했다. 이 파일은 특정 커널과 Canonical 빌드에 고정되어 있으며 패키지 해시와 실행 커널의 Build ID를 모두 검사한다.
 
