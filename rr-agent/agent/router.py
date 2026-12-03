@@ -11,7 +11,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any
 
-from .manual import KINDS, OPTION_WORDS, POD_SECTIONS, QUERY_VIEWS, ROUTE_MANUAL, VIEWS
+from .manual import PLAN_SCREENS, POD_SECTIONS, ROUTE_MANUAL, VIEWS
 
 ROUTES = ("server", "analyze", "query", "ioc", "report")
 TOOLS = {
@@ -415,29 +415,27 @@ _PLAN_GUIDE = (
     "[조회 계획] query만 plan을 쓴다. 나머지 칸은 action을 고르고 plan을 쓰지 않는다.\n"
     "- screens에는 필요한 화면 1~3개. 화면 하나에서 함께 볼 수 있는 값은 한 번에 읽는다. "
     "소켓의 프로세스·파드 소유자도 sockets에 있다. 직전 #번호의 항목을 조회할 때는 그 항목의 화면을 고른다.\n"
-    "- need=show는 목록·건수·상세·원문. explain은 확보한 근거로 설명·비교·판단. "
+    "- kind·option은 질문의 뜻에 맞으면 넣는다. 질문의 말이 [화면]의 뜻풀이와 달라도 뜻이 같으면 넣는다 "
+    "(예: 권한을 몰래 바꾼 프로세스 → processes option=[\"cred\"], TIME_WAIT로 남은 연결 → sockets option=[\"timewait\"]). "
+    "이번 질문과 관계없는 이전 질문의 조건은 넣지 않는다.\n"
+    "- query에는 질문이나 [직전 화면]에 나온 값(IP·이름·경로·포트·함수)만 그대로 쓴다. 값을 지어내지 않는다. "
+    "소켓·conntrack의 query는 IP 또는 질문이 말한 포트 번호.\n"
+    "- need=show는 목록·건수·있는지·상세·원문. explain은 확보한 근거로 설명·비교·판단. "
     "investigate는 먼저 얻은 값으로 후속 조회가 필요한 조사. 여러 화면을 한 번에 읽을 수 있으면 show 또는 explain.\n"
+    "- 질문이 특정 프로세스의 것(그 프로세스가 연 파일, 소켓·필터, Go 객체 등)을 물으면 그 화면의 process에 "
+    "질문에 나온 프로세스 이름을 그대로 쓴다. 코드는 이름을 PID와 노드로 바꾼다.\n"
+    "- ask: 있는지 묻으면 exists, 몇 개인지 묻으면 count, 그 밖에는 list.\n"
+    "- 다른 시점·run과 비교해 달라고 하면 compare에 사용자가 쓴 그 이름(예: S0, run ID)을 그대로 적고, "
+    "screens에는 비교할 화면을 적는다.\n"
     "- 유출 여부나 목적지로 실제 전송한 근거를 묻는 경우 intent=network_delivery로 연결, 복원 HTTP, 전송을 "
     "구분한다(screens: conntrack, sessions, activities). 대상 IP가 질문에 있으면 그대로 쓴다.\n"
     "- 삭제 상태의 파일을 찾으려면 intent=deleted_files, files option=unlinked. "
     "누가 삭제했는지는 activities kind=delete. 캐시도 요청하면 files option에 cached를 함께 넣는다.\n"
-    "- 명시한 종류·검색어·옵션만 넣는다. 이전 질문 조건을 가져오지 않는다. "
-    "소켓·conntrack의 query는 IP 또는 명시한 포트. 설명할 직전 의사코드는 code 화면과 explain을 쓴다.\n"
+    "- 설명할 직전 의사코드는 code 화면과 explain을 쓴다.\n"
     "- 조회 근거나 대상이 모호하면 ask_back을 쓰거나, 맞는 화면을 확정하기 어려우면 plan=null로 둔다.\n"
-    "[화면 요약]\n"
-    "summary 전체 상황·수집 범위 / nodes 노드 / pods 파드 목록 / pod 단일 파드 상세 / diff 레플리카 차이 / diagnostics 진단.\n"
-    "processes 프로세스·부모·종료 / code 복원 함수(함수명이 query) / vmas 메모리 매핑 / goroutines Go 스택 / "
-    "objects 런타임 객체 / bindings 객체와 소켓·커널 자원.\n"
-    "sockets 소켓·소유자 / conntrack 커널 연결 추적 / between 파드·노드 관계 / sessions 복원 요청과 세션 / "
-    "buffers 수집 버퍼 / carved 복원 조각.\n"
-    "연결 근거(chains)는 between, 공격 기법(ATT&CK)은 activities로 조회한다.\n"
-    "drift 변조·위장 / files 파일·페이지 캐시 / open-files 현재 열린 파일 / activities 관측된 행위 / "
-    "timeline 시점별 행위 / log 커널 로그.\n"
-    "secrets 가려진 비밀정보 / host-accesses 호스트 접근 / namespaces 네임스페이스 / indicators 지표 / find 색인 전체 검색.\n"
+    + PLAN_SCREENS + "\n"
     "pod section: " + ",".join(POD_SECTIONS) + ". 예: 통신=net, 프로세스=tree.\n"
-    "query를 받는 화면: " + ",".join(QUERY_VIEWS) + ".\n"
-    "kind: " + " / ".join(f"{view}={','.join(values)}" for view, values in KINDS.items()) + ".\n"
-    "option(최대 2개): " + " / ".join(f"{view}={','.join(values)}" for view, values in OPTION_WORDS.items()) + ".\n"
+    "option은 최대 2개 배열.\n"
 )
 
 _SYSTEM = (
@@ -501,6 +499,12 @@ _EXAMPLES = (
              plan={"screens": [{"view": "conntrack", "query": "192.0.2.17"}, {"view": "sessions"},
                                {"view": "activities", "kind": "send"}],
                    "need": "explain", "intent": "network_delivery"})),
+    ("TIME_WAIT로 남은 연결이 몇 개야?", None,
+     _answer("TIME_WAIT 상태로 남은 소켓 수", "project", "query",
+             plan={"screens": [{"view": "sockets", "option": ["timewait"]}], "need": "show", "ask": "count"})),
+    ("세션이 run lab-b-1 때보다 늘었어?", None,
+     _answer("lab-b-1과 현재 run의 세션 비교", "project", "query",
+             plan={"screens": [{"view": "sessions"}], "need": "show", "compare": "lab-b-1"})),
     ("관측된 공개 IP의 외부 평판을 조회해", None, _answer("공개 IP 외부 평판 조회", "project", "ioc", action="lookup_iocs")),
     ("이 근거로 HTML 보고서를 생성해", None, _answer("HTML 보고서 생성", "project", "report", action="build_report")),
     ("주말에 뭐 하지?", None, _answer("덤프 분석과 관계없는 잡담", "off", NO_ROUTE)),

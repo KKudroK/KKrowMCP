@@ -13,6 +13,10 @@ from mcp_server.service import Service
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = Path(__file__).with_name("scenario_plan_cases.json")
+# The same intents asked in other words (12-03), with the plan the router should
+# return. Every expected command must be sent; code may add a screen the
+# question names next to the model's own (cells/query.py ground).
+REPHRASED = Path(__file__).with_name("scenario_rephrased_cases.json")
 CAPABILITIES = ROOT / "tests" / "fixtures" / "rrudrok_capabilities_27204e2.json"
 RUN_ID = "offline-scenario"
 _GLOBAL_VALUES = {"--out", "--limit", "--offset", "--node", "--pod", "--pid"}
@@ -81,7 +85,7 @@ class _RecordedCLI(RrudrokCLI):
         return {} if view == "summary" else []
 
 
-def _check(item, capabilities):
+def _check(item, capabilities, contains=False):
     service = Service.__new__(Service)
     service.config = SimpleNamespace(limits=SimpleNamespace(max_rows=50, result_bytes=12000))
     service.cli = _RecordedCLI(item, capabilities)
@@ -106,12 +110,14 @@ def _check(item, capabilities):
     pod = item.get("pod")
     agent = SimpleNamespace(state={"run_id": RUN_ID, "question": question, "focus": {"pod": pod}},
                             targets={"pod_named": True} if pod else {}, call=call)
-    plan = query.ground(query.parse_plan(json.dumps({"need": "show", "screens": [item["model"]]})), question)
+    raw = item.get("plan") or {"need": "show", "screens": [item["model"]]}
+    plan = query.ground(query.parse_plan(json.dumps(raw), combined="plan" in item), question)
     result = query_fixed.run_screens(agent, plan["screens"])
     commands = service.cli.commands
     actual = Counter(map(_signature, displayed))
     expected = Counter(map(_signature, item["expect"]))
-    return {"passed": actual == expected and result.get("status") == "ok" and not result.get("failed"),
+    sent = not (expected - actual) if contains else actual == expected
+    return {"passed": sent and result.get("status") == "ok" and not result.get("failed"),
             "status": result.get("status"), "screens": plan["screens"], "expected": item["expect"],
             "commands": commands, "displayed_commands": displayed, "missing": list((expected - actual).elements()),
             "unexpected": list((actual - expected).elements()),
@@ -119,9 +125,9 @@ def _check(item, capabilities):
             **({"failed_screens": result["failed"]} if result.get("failed") else {})}
 
 
-def evaluate(selected="all", only=None):
+def evaluate(selected="all", only=None, *, rephrased=False):
     """Use a fixed model plan, a real service/wrapper, and a fake read-only CLI response."""
-    suites = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    suites = json.loads((REPHRASED if rephrased else FIXTURE).read_text(encoding="utf-8"))
     capabilities = json.loads(CAPABILITIES.read_text(encoding="utf-8"))
     rows = []
     for name, suite in suites.items():
@@ -131,8 +137,9 @@ def evaluate(selected="all", only=None):
             if only and number not in only:
                 continue
             inputs = [suite[n - 1] for n in item["repeat"]] if "repeat" in item else [item]
-            checks = [_check(sample, capabilities) for sample in inputs]
-            rows.append({"set": name, "n": number, "point": item["point"], "question": item["question"],
+            checks = [_check(sample, capabilities, contains=rephrased) for sample in inputs]
+            rows.append({"set": name, "n": number, "point": item.get("point", f"#{item.get('rephrases')}"),
+                         "question": item["question"],
                          "passed": all(row["passed"] for row in checks), "checks": checks,
                          **({"note": item["note"]} if "note" in item else {})})
     return {"mode": "offline_plan", "passed": sum(row["passed"] for row in rows), "total": len(rows), "rows": rows}

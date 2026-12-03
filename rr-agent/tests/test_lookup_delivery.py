@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from agent import InvestigationAgent, memo
-from agent.cells.lookup import clarify_code_candidates, is_explicit_delivery, network_delivery
+from agent.cells.lookup import clarify_code_candidates, network_delivery
 from tests.test_memory_lookup import observed
 
 
@@ -30,12 +30,6 @@ class NetworkDeliveryLookupTests(unittest.TestCase):
         self.assertEqual([check["count"] for check in result["answer_checks"]], [0] * 4)
         self.assertEqual([check["role"] for check in result["answer_checks"]],
                          ["tcp_socket", "tcp_conntrack", "http_request", "send_activity"])
-
-    def test_exact_delivery_fallback_keeps_http_only_queries_as_http(self):
-        wording = "192.0.2.71로 전송한 기록 보여 줘"
-        self.assertTrue(is_explicit_delivery(wording, screens=[{"view": "sessions"}]))
-        self.assertFalse(is_explicit_delivery(wording, screens=[{"view": "nodes"}]))
-        self.assertFalse(is_explicit_delivery("192.0.2.71로 보낸 HTTP 요청 보여 줘", screens=[{"view": "sessions"}]))
 
     def test_source_pod_read_retains_node_and_scope_and_distinguishes_failure(self):
         self.agent.state["catalog"] = {"pods": {"capture-1": [
@@ -147,4 +141,5 @@ class CodeCandidateTurnTests(unittest.TestCase):
     def test_ambiguous_bare_pid_does_not_pick_a_node(self):
         result, calls = self.run_choice("41", (41, 41))
         self.assertEqual(result["status"], "clarification")
-        self.assertEqual(len(calls), 1)
+        # No function was opened: PID 41 exists on two nodes.
+        self.assertTrue(all("unit" not in call.args[1] for call in calls))

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from agent import InvestigationAgent
-from agent.cells.lookup import contextual_endpoint, plan
+from agent.cells.lookup import network_delivery, plan
 from agent.cells.query import ground
 from agent.cells.query_fixed import checked_rows, expected_check, run_screens
 from agent.router import user_message
@@ -94,26 +94,16 @@ class MemoryLookupTests(unittest.TestCase):
         result = self.ask_query("192.0.2.21에 접속한 프로세스 전부 보여 줘", {"view": "sockets"})
         self.assertIn("queue-worker", result["message"])
         name, args = self.service.call.call_args.args
-        self.assertEqual((name, args["view"], args["where"]), ("find_rows", "sockets", {"dst_ip": "192.0.2.21"}))
+        self.assertEqual((name, args["view"], args["query"]), ("get_result", "sockets", "192.0.2.21"))
 
     def test_conntrack_does_not_become_an_http_request(self):
         self.service.call.side_effect = lambda name, args: observed(args, [] if args["view"] == "sessions" else [
             {"orig_src_ip": "10.2.0.15", "orig_dst_ip": "192.0.2.21", "protocol": "tcp"}])
         result = self.ask_query("192.0.2.21로 보낸 http 요청 보여 줘", {"view": "sessions"})
-        self.assertIn("TCP 연결 흔적으로 HTTP 요청이나 전송을 확인할 수 없습니다", result["message"])
-        self.assertEqual([call.args[1]["view"] for call in self.service.call.call_args_list], ["sessions", "conntrack"])
-        self.assertEqual(self.service.call.call_args_list[0].args[1]["where"]["remote_ip"], "192.0.2.21")
-
-    def test_process_existence_keeps_ownerless_connections_separate(self):
-        def response(name, args):
-            rows = ([{"dst_ip": "192.0.2.21", "state": "TIME_WAIT"}] if args["view"] == "sockets" else
-                    [{"orig_dst_ip": "192.0.2.21", "protocol": "tcp"}])
-            return observed(args, rows)
-
-        self.service.call.side_effect = response
-        result = self.ask_query("192.0.2.21에 접속한 프로세스 있어?", {"view": "sockets"})
-        self.assertIn("프로세스 소유자를 지정할 수 없습니다", result["message"])
-        self.assertEqual([call.args[1]["view"] for call in self.service.call.call_args_list], ["sockets", "conntrack"])
+        self.assertEqual(result["status"], "ok")
+        reads = [call.args[1] for call in self.service.call.call_args_list]
+        self.assertEqual([r["view"] for r in reads], ["sessions"])  # a TCP flow is not shown as an HTTP request
+        self.assertEqual((reads[0]["kind"], reads[0]["query"]), ("http", "192.0.2.21"))
 
     def test_literal_endpoint_lookup_requires_a_compatible_picked_view(self):
         self.service.call.side_effect = lambda name, args: observed(args, [])
@@ -135,21 +125,6 @@ class MemoryLookupTests(unittest.TestCase):
         self.assertEqual((name, args["view"], args["kind"]), ("get_result", "processes", "exited_slab"))
         self.model.chat.assert_not_called()
 
-    def test_routed_socket_owner_uses_exact_previous_process_and_current_run(self):
-        self.agent.targets = {"items": [{"run_id": "collection-east-s2",
-                                        "target": {"process": {"node": "node-a", "pid": 81, "key": "81:3"}}}]}
-        self.service.call.side_effect = lambda name, args: observed(args, [
-            {"node_id": "node-a", "dst_ip": "192.0.2.21", "owners": [{"host_pid": 81, "process_key": "81:3"}]}
-        ])
-        question = "192.0.2.21에 연결된 소켓 있어? 방금 본 프로세스가 소유한 소켓인지 확인해 줘."
-        self.assertIsNone(plan(question))
-        result = contextual_endpoint(self.agent, question, screens=[{"view": "sockets"}])
-        self.assertIn("직전 프로세스(PID 81)", " ".join(result["notes"]))
-        self.assertEqual([c.args[1]["view"] for c in self.service.call.call_args_list], ["sockets"])
-        self.agent.targets["items"][0]["run_id"] = "collection-east-s1"
-        result = contextual_endpoint(self.agent, question, screens=[{"view": "sockets"}])
-        self.assertEqual(result["answer_state"], "partial")
-
     def test_routed_pod_endpoint_separates_connection_http_and_send(self):
         pods = [{"uid": "pod-a", "label": "shop/checkout-worker", "node": "control-plane", "state": "dead"},
                 {"uid": "pod-a", "label": "shop/checkout-worker", "node": "node-a", "pod_ip": "10.2.0.15", "state": "target"},
@@ -169,7 +144,7 @@ class MemoryLookupTests(unittest.TestCase):
         question = ("checkout-worker에서 192.0.2.21로 나간 흔적을 보여 줘. "
                     "TCP 연결, 복원된 HTTP 요청, 데이터 전송 중 어디까지 확인돼?")
         self.assertIsNone(plan(question))
-        result = contextual_endpoint(self.agent, question, screens=[{"view": "sockets"}, {"view": "sessions"}])
+        result = network_delivery(self.agent, question, screens=[{"view": "sockets"}, {"view": "sessions"}])
         self.assertEqual(result["status"], "ok")
         reads = [c.args[1] for c in self.service.call.call_args_list if c.args[0] == "find_rows"]
         self.assertEqual([r["view"] for r in reads], ["sockets", "conntrack", "sessions", "activities"])
@@ -193,7 +168,7 @@ class MemoryLookupTests(unittest.TestCase):
         self.service.call.reset_mock()
         pods.append({"uid": "pod-b", "label": "shop/other-worker", "node": "node-a", "pod_ip": "10.2.0.15"})
         self.agent.state["catalog"]["pods"].clear()
-        result = contextual_endpoint(self.agent, question, screens=[{"view": "sockets"}])
+        result = network_delivery(self.agent, question, screens=[{"view": "sockets"}])
         self.assertEqual(result["status"], "limited")
         reads = [c.args[1] for c in self.service.call.call_args_list if c.args[0] == "find_rows"]
         self.assertEqual([r["view"] for r in reads], ["sessions", "activities"])
@@ -270,69 +245,6 @@ class MemoryLookupTests(unittest.TestCase):
                 self.assertEqual(assessed["status"], "unverified")
                 self.assertEqual(assessed["evidence"], [])
 
-    def test_routed_pod_owner_uses_single_usable_observation_and_keeps_timewait(self):
-        pods = [{"uid": "pod-a", "label": "shop/checkout-worker", "state": "dead", "node": "control-plane"},
-                {"uid": "pod-a", "label": "shop/checkout-worker", "state": "target",
-                 "node": "node-a", "pod_ip": "10.2.0.15"}]
-        views = {
-            "sockets": [{"node_id": "node-a", "state": "TIME_WAIT", "src_ip": "10.2.0.15", "src_port": 42714,
-                         "dst_ip": "169.254.169.254", "dst_port": 80, "owners": []}],
-            "conntrack": [{"node_id": "node-a", "orig_src_ip": "10.2.0.15", "orig_src_port": 42714,
-                           "orig_dst_ip": "169.254.169.254", "orig_dst_port": 80}],
-        }
-
-        def response(name, args):
-            if name == "list_pods":
-                return {"status": "ok", "pods": pods, "truncated": False}
-            if name == "find_rows":
-                return observed(args, views[args["view"]])
-            return {"status": "ok"}
-
-        self.service.call.side_effect = response
-        result = self.ask_query(
-            "checkout-worker의 파드 IP에서 169.254.169.254로 연결된 흔적이 있어? 소유 프로세스까지 확인할 수 있어?",
-            {"view": "sockets"}, need="investigate")
-        self.assertEqual(result["status"], "ok")
-        self.assertIn("TIME_WAIT", result["message"])
-        self.assertIn("해당 파드의 소유 프로세스는 확인되지 않았습니다", result["message"])
-        self.assertEqual(sum(c.args[0] == "list_pods" for c in self.service.call.call_args_list), 1)
-        reads = [c.args[1] for c in self.service.call.call_args_list if c.args[0] == "find_rows"]
-        self.assertEqual([r["view"] for r in reads], ["sockets", "conntrack"])
-        self.assertTrue(all(r["node"] == "node-a" and "pod" not in r for r in reads))
-        self.assertEqual(reads[0]["where"], {"src_ip": "10.2.0.15", "dst_ip": "169.254.169.254",
-                                              "state": {"op": "ne", "value": "LISTEN"}})
-        self.assertEqual(reads[1]["where"], {"orig_src_ip": "10.2.0.15", "orig_dst_ip": "169.254.169.254"})
-
-    def test_routed_pod_owner_requires_same_socket_owner_identity(self):
-        pod = {"uid": "pod-a", "label": "shop/checkout-worker", "node": "node-a", "pod_ip": "10.2.0.15"}
-        owner = {"pod_uid": "pod-a", "host_pid": 81, "process_key": "81:3", "node_id": "node-a"}
-        question = "checkout-worker의 파드에서 192.0.2.21로 연결된 소켓의 소유 프로세스를 확인해 줘."
-        cases = (
-            ("owner for selected UID", [owner], 1, True),
-            ("conflicting node", [{**owner, "node_id": "node-b"}], 1, False),
-            ("UID and process key from different owners", [{**owner, "process_key": None},
-                                                          {**owner, "pod_uid": "pod-b"}], 1, False),
-            ("only a partial view", [], 2, False),
-        )
-        for label, owners, matched, confirmed in cases:
-            with self.subTest(label=label):
-                def response(name, args):
-                    if name == "list_pods":
-                        return {"status": "ok", "pods": [pod], "truncated": False}
-                    if args["view"] == "sockets":
-                        return observed(args, [{"node_id": "node-a", "owners": owners}], matched=matched)
-                    return observed(args, [])
-
-                self.service.call.reset_mock()
-                self.service.call.side_effect = response
-                result = contextual_endpoint(self.agent, question, screens=[{"view": "sockets"}])
-                notes = " ".join(result["notes"])
-                self.assertEqual("파드 UID와 일치하는 프로세스" in notes, confirmed)
-                self.assertEqual("소유 프로세스는 확인되지 않았습니다" in notes, not confirmed)
-                reads = [c.args[1]["view"] for c in self.service.call.call_args_list if c.args[0] == "find_rows"]
-                self.assertEqual(reads, ["sockets"] if confirmed else ["sockets", "conntrack"])
-                self.assertEqual(result.get("answer_state") == "partial", matched > 1)
-
     def test_non_unique_or_incomplete_pod_endpoints_keep_only_uid_scoped_reads(self):
         pod = {"uid": "pod-a", "label": "shop/checkout-worker", "node": "node-a", "pod_ip": "2001:db8::10"}
         question = ("checkout-worker에서 [2001:db8::21]로 나간 흔적을 보여 줘. "
@@ -352,7 +264,7 @@ class MemoryLookupTests(unittest.TestCase):
                 self.service.call.side_effect = lambda name, args: (
                     {"status": "ok", "pods": [*other, pod], "truncated": truncated}
                     if name == "list_pods" else observed(args, []))
-                result = contextual_endpoint(self.agent, question, screens=[{"view": "sockets"}])
+                result = network_delivery(self.agent, question, screens=[{"view": "sockets"}])
                 self.assertEqual(result["status"], "limited")
                 reads = [c.args[1] for c in self.service.call.call_args_list if c.args[0] == "find_rows"]
                 self.assertEqual([r["view"] for r in reads], ["sessions", "activities"])
@@ -365,28 +277,12 @@ class MemoryLookupTests(unittest.TestCase):
                 {**pod, "node": "control-plane", "pod_ip": None}, {**pod, "pod_ip": "2001:0db8::10"}, pod,
                 {**pod, "uid": "pod-b", "label": "shop/other-worker", "node": "node-b"},
             ]} if name == "list_pods" else observed(args, []))
-        result = contextual_endpoint(self.agent, question, screens=[{"view": "sockets"}])
+        result = network_delivery(self.agent, question, screens=[{"view": "sockets"}])
         self.assertEqual(result["status"], "ok")
         reads = [c.args[1] for c in self.service.call.call_args_list if c.args[0] == "find_rows"]
         self.assertEqual([r["view"] for r in reads], ["sockets", "conntrack", "sessions", "activities"])
         self.assertTrue(all(r["node"] == "node-a" for r in reads))
         self.assertEqual(reads[0]["where"]["src_ip"], "2001:db8::10")
-
-    def test_partial_syntax_http_and_file_queries_carry_the_same_target(self):
-        self.service.call.side_effect = lambda name, args: observed(args, [], status="limited", partial=True)
-        response = self.ask_query("/v2/upload로 보낸 HTTP 요청 내용 보여 줘", {"view": "sessions"})
-        self.assertEqual(response["status"], "limited")
-        self.assertEqual(self.service.call.call_args.args[1]["where"]["path_or_uri"], "/v2/upload")
-        self.service.call.reset_mock()
-        self.service.call.side_effect = lambda name, args: observed(args, [])
-        result = self.ask_query("/run/app/cache에 쓴 파일 기록 보여 줘", {"view": "files"}, {"view": "activities"})
-        self.assertEqual(result["status"], "ok")
-        calls = [call.args[1] for call in self.service.call.call_args_list]
-        self.assertEqual([args["view"] for args in calls], ["files", "activities"])
-        target = {"op": "eq", "value": "/run/app/cache"}
-        self.assertEqual(calls[0]["where"], {"path": target})
-        self.assertEqual(calls[1]["where"], {"object_label": target, "verb": {"op": "eq", "value": "write"}})
-        self.assertEqual(calls[1]["kind"], "write")
 
     def test_comparison_does_not_switch_the_current_run_or_match_other_family(self):
         def response(name, args):
@@ -402,7 +298,13 @@ class MemoryLookupTests(unittest.TestCase):
 
         self.agent.state["catalog"]["runs"] = None
         self.service.call.side_effect = response
-        result = self.ask_query("노드 간 통신 관계 보여 줘 (S0과 비교)", {"view": "between"})
+        self.model.chat.reset_mock()
+        routing = json.dumps({"understood": "S0과 노드 간 통신 비교", "scope": "project", "route": "query",
+                              "action": None, "refs": [], "mentions": {}, "ask_back": None}, ensure_ascii=False)
+        picked = json.dumps({"screens": [{"view": "between", "option": ["cross_node"]}], "need": "show",
+                             "compare": "S0"})
+        self.model.chat.side_effect = [routing, picked]
+        result = self.agent.handle("노드 간 통신이 S0 때보다 늘었어?")
         self.assertIn("2 → 5건", result["message"])
         self.assertEqual([(item["run_id"], item["view"], item["count"]) for item in result["answer_checks"]],
                          [("collection-east-s0-a", "between", 2), ("collection-east-s2", "between", 5)])
@@ -412,7 +314,8 @@ class MemoryLookupTests(unittest.TestCase):
         self.assertIsNone(plan("192.0.2.21에 연결한 다음 파일 삭제해"))
         self.assertIsNone(plan("보고서와 삭제한 파일 보여 줘"))
         self.assertIsNone(plan("이 원인 가설이 맞는지 엮어서 설명해"))
-        self.assertEqual(plan("프로세스-worker의 worker.start 의사코드 보여 줘")["screens"][0]["query"], "worker.start")
+        self.assertIsNone(plan("노드 간 통신 관계 보여 줘 (S0과 비교)"))  # the model plans comparisons
+        self.assertEqual(plan("worker.start 의사코드 보여 줘")["screens"][0]["query"], "worker.start")
 
 
 class ProcessSelectorGroundingTests(unittest.TestCase):

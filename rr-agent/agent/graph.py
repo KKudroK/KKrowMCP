@@ -260,7 +260,7 @@ class InvestigationAgent:
     def _prepare(self, question):
         from .cells import lookup
         if self.offline and (prepared := lookup.plan(question)):
-            decision = RouteDecision("analyze", action="get_status") if prepared.get("status") else RouteDecision("query")
+            decision = RouteDecision("query")
             self.state["route"] = decision.route
             self._decision = decision
             self.query_plan = {"mode": "fixed", "explicit": True, "screens": prepared.get("screens", [])}
@@ -407,7 +407,7 @@ class InvestigationAgent:
         # tool payloads or model prose (see memo.py).
         memo.note_result(self.state, result)
         memo.update(self.state, question, self._decision, result, message, result.get("answer_node"),
-                    same_turn=same_turn)
+                    same_turn=same_turn, screens=(self.query_plan or {}).get("screens"))
         return dict(result, message=message)
 
     def warm_up(self):
