@@ -428,7 +428,7 @@ class InvestigationAgent:
         code_followup.capture(self, result)
         message = result["message"]
         matched = (self.targets or {}).get("matched")
-        if matched and result.get("status") != "clarification":
+        if matched and result.get("status") != "clarification" and not result.get("answer_findings"):
             message = "이름 확인: " + ", ".join(matched) + "\n" + message
         # The router's next view of this turn: identity fields only, never
         # tool payloads or model prose (see memo.py).

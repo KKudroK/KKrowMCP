@@ -7,6 +7,7 @@ from unittest.mock import Mock
 from agent import InvestigationAgent
 from agent.cells.lookup import contextual_endpoint, plan
 from agent.cells.query import ground
+from agent.cells.query_fixed import checked_rows, expected_check, run_screens
 from mcp_server.rrudrok_cli import RrudrokCLI
 from tests.test_answer import route
 
@@ -143,6 +144,14 @@ class MemoryLookupTests(unittest.TestCase):
         self.assertNotIn("pod", reads[1])
         self.assertEqual(reads[2]["pod"], "pod-a")
         self.assertEqual(reads[3]["where"]["subject_pod_uid"], {"op": "eq", "value": "pod-a"})
+        checks = result["answer_checks"]
+        self.assertEqual([item["role"] for item in checks], ["tcp_socket", "tcp_conntrack", "http_request", "send_activity"])
+        self.assertEqual([item["count"] for item in checks], [0, 3, 0, 0])
+        for item, args, env in zip(checks, reads, result["evidence"]):
+            self.assertEqual((item["run_id"], item["view"], item["evidence_id"]),
+                             (args["run_id"], args["view"], env["id"]))
+            self.assertEqual(item["selector"], {k: v for k, v in args.items() if k not in ("run_id", "view", "limit")})
+            self.assertIs(item["complete"], True)
 
         self.service.call.reset_mock()
         pods.append({"uid": "pod-b", "label": "shop/other-worker", "node": "node-a", "pod_ip": "10.2.0.15"})
@@ -152,6 +161,52 @@ class MemoryLookupTests(unittest.TestCase):
         reads = [c.args[1] for c in self.service.call.call_args_list if c.args[0] == "find_rows"]
         self.assertEqual([r["view"] for r in reads], ["sessions", "activities"])
         self.assertTrue(all(r["pod"] == "pod-a" and "node" not in r for r in reads))
+        checks = result["answer_checks"]
+        self.assertEqual([item["status"] for item in checks], ["scope_unresolved", "scope_unresolved", "ok", "ok"])
+        self.assertEqual([item["count"] for item in checks], [None, None, 0, 0])
+
+    def test_answer_checks_keep_file_presence_and_file_read_separate(self):
+        target = {"op": "basename", "value": "gateway-config.json"}
+        screens = [{"view": "files", "where": {"path": target}},
+                   {"view": "activities", "kind": "read", "where": {"object_label": target,
+                                                                    "verb": {"op": "eq", "value": "read"}}}]
+        files = [{"path": f"/dir-{index}/gateway-config.json"} for index in range(3)]
+        self.service.call.side_effect = lambda name, args: observed(args, files if args["view"] == "files" else [])
+        result = run_screens(self.agent, screens)
+        self.assertEqual([(item["role"], item["count"]) for item in result["answer_checks"]],
+                         [("file_trace", 3), ("file_read", 0)])
+        self.assertEqual([env["view"] for env in result["evidence"]], ["files", "activities"])
+        self.assertEqual([call.args[0] for call in self.service.call.call_args_list], ["find_rows", "find_rows"])
+
+        screens[1]["kind"] = screens[1]["where"]["verb"]["value"] = "write"
+        result = run_screens(self.agent, screens)
+        self.assertEqual([item["role"] for item in result["answer_checks"]], ["file_trace", "file_write"])
+
+    def test_answer_checks_distinguish_exact_total_from_partial_and_failed_reads(self):
+        args = {"run_id": "collection-east-s2", "view": "sockets", "where": {"dst_ip": "192.0.2.21"}}
+        expected = expected_check("view", args)
+        partial = observed(args, [{"dst_ip": "192.0.2.21"}], matched=3, status="limited", partial=True)
+        item = checked_rows(expected, partial)
+        self.assertEqual((item["status"], item["complete"], item["count"]), ("limited", False, 3))
+        zero = checked_rows(expected, observed(args, [], status="limited", partial=True))
+        self.assertEqual((zero["complete"], zero["count"]), (False, None))
+        inconsistent = checked_rows(expected, {**partial, "matched": 4})
+        self.assertIsNone(inconsistent["count"])
+        self.assertIsNone(checked_rows(expected, {"status": "error"})["count"])
+        unrelated = ({"run_id": "other-run"}, {"view": "conntrack"},
+                     {"selector": {**args, "node": "wrong-node"}}, {"scope": {"unscoped_pod": "other"}})
+        for fields in unrelated:
+            with self.subTest(fields=fields):
+                mismatched = checked_rows(expected, {**partial, "evidence": {**partial["evidence"], **fields}})
+                self.assertEqual(mismatched["status"], "scope_mismatch")
+                self.assertEqual(mismatched["evidence_id"], partial["evidence"]["id"])
+                self.assertIsNone(mismatched["count"])
+
+        args = {"run_id": "collection-east-s2", "view": "processes", "limit": 10, "offset": 0}
+        native = observed(args, [{"comm": "worker"}], matched=35)
+        native["evidence"]["digest"].update(partial=True, known_total=True)
+        native["evidence"]["truncated"] = True
+        self.assertEqual(checked_rows(expected_check("view", args), native)["count"], 35)
 
     def test_routed_pod_owner_uses_single_usable_observation_and_keeps_timewait(self):
         pods = [{"uid": "pod-a", "label": "shop/checkout-worker", "state": "dead", "node": "control-plane"},
@@ -276,11 +331,16 @@ class MemoryLookupTests(unittest.TestCase):
                                   ("collection-east-s0-a", "collection-west-s0-b", "collection-east-s2")]}
             if name == "list_dumps":
                 return {"cases": []}
-            return observed(args, [], matched=5 if args["run_id"].endswith("s2") else 2)
+            current = args["run_id"].endswith("s2")
+            result = observed(args, [], matched=5 if current else 2)
+            result["evidence"]["id"] = "E-a0b1c2d3e4f56789" if current else "E-0123456789abcdef"
+            return result
 
         self.service.call.side_effect = response
         result = self.agent.handle("노드 간 통신 관계 보여 줘 (S0과 비교)")
         self.assertIn("2 → 5건", result["message"])
+        self.assertEqual([(item["run_id"], item["view"], item["count"]) for item in result["answer_checks"]],
+                         [("collection-east-s0-a", "between", 2), ("collection-east-s2", "between", 5)])
         self.assertEqual(self.agent.state["run_id"], "collection-east-s2")
         self.model.chat.assert_not_called()
 

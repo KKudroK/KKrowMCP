@@ -171,6 +171,71 @@ def _source(row):
     return row.get("data") if isinstance(row, dict) else row
 
 
+_CHECK_PRESENTATION = {"run_id", "view", "limit", "offset", "fields"}
+_CHECK_ROLES = {
+    "tcp_socket": ("sockets", "tcp"),
+    "tcp_conntrack": ("conntrack", "tcp"),
+    "http_request": ("sessions", "http"),
+    "send_activity": ("activities", "send"),
+    "file_trace": ("files", None),
+    "file_read": ("activities", "read"),
+    "file_write": ("activities", "write"),
+}
+_CHECK_EVIDENCE_ID = re.compile(r"E-[a-f0-9]{16}")
+
+
+def _semantic_selector(selector):
+    return {key: value for key, value in selector.items() if key not in _CHECK_PRESENTATION}
+
+
+def _check_finding(check, envelopes):
+    role, run_id, view = check.get("role"), check.get("run_id"), check.get("view")
+    selector = check.get("selector")
+    if not all(isinstance(value, str) and value for value in (role, run_id, view)) or not isinstance(selector, dict):
+        return None
+    if role != "view":
+        spec = _CHECK_ROLES.get(role)
+        if not spec or view != spec[0] or spec[1] and selector.get("kind") != spec[1]:
+            return None
+
+    finding = {"role": role, "run_id": run_id, "view": view}
+    status = check.get("status")
+    if status == "scope_unverified":
+        return {**finding, "state": "unverified"}
+    if status not in ("ok", "limited"):
+        reason = status if status in ("scope_unresolved", "scope_mismatch", "not_run") else "failed"
+        return {**finding, "state": reason}
+
+    evidence_id = check.get("evidence_id")
+    envelope = envelopes.get(evidence_id) if isinstance(evidence_id, str) and _CHECK_EVIDENCE_ID.fullmatch(evidence_id) else None
+    if envelope is None:
+        return {**finding, "state": "unverified"}
+    effective = envelope.get("selector")
+    scope = envelope.get("scope") or {}
+    if (envelope.get("run_id") != run_id or envelope.get("view") != view or not isinstance(effective, dict)
+            or _semantic_selector(effective) != _semantic_selector(selector)
+            or not isinstance(scope, dict) or scope.get("unscoped_pod")
+            or scope.get("whole_run") and selector.get("pod")):
+        return {**finding, "state": "scope_mismatch"}
+
+    digest = envelope.get("digest")
+    total = digest.get("total") if isinstance(digest, dict) else None
+    count = check.get("count")
+    rows = envelope.get("data")
+    if (type(total) is not int or total < 0 or type(count) is not int or count < 0 or count != total
+            or isinstance(rows, list) and len(rows) > total):
+        state = "incomplete" if check.get("complete") is not True or status == "limited" else "unverified"
+        return {**finding, "state": state, "evidence_id": evidence_id}
+    partial = digest.get("partial")
+    exact = (status == "ok" and check.get("complete") is True
+             and (partial is None or partial is False or digest.get("known_total") is True))
+    if exact:
+        return {**finding, "state": "observed" if count else "empty", "count": count, "evidence_id": evidence_id}
+    if count > 0:
+        return {**finding, "state": "lower_bound", "count": count, "evidence_id": evidence_id}
+    return {**finding, "state": "incomplete", "evidence_id": evidence_id}
+
+
 class AnswerNode:
     """Compose the analyst-facing sentence for any result shape."""
 
@@ -179,6 +244,45 @@ class AnswerNode:
 
     def assess(self, result: dict) -> dict:
         """Check execution against the grounded question before rendering or remembering it."""
+        result = self._assess_requirements(result)
+        checks = result.get("answer_checks")
+        if (not isinstance(checks, list) or not checks or result.get("status") not in ("ok", "limited")
+                or result.get("answer_mode") in ("verified_facts", "source_excerpts")):
+            return result
+        evidence = result.get("evidence")
+        envelopes = evidence if isinstance(evidence, list) else [evidence]
+        by_id = {}
+        for envelope in envelopes:
+            if isinstance(envelope, dict) and isinstance(envelope.get("id"), str):
+                evidence_id = envelope["id"]
+                # The same id may be reused for identical responses. A conflicting
+                # duplicate cannot establish which envelope the count belongs to.
+                by_id[evidence_id] = envelope if by_id.get(evidence_id, envelope) == envelope else None
+        findings = []
+        rejected = set()
+        for check in checks:
+            if not isinstance(check, dict) or (finding := _check_finding(check, by_id)) is None:
+                continue
+            findings.append(finding)
+            evidence_id = check.get("evidence_id")
+            if isinstance(evidence_id, str) and (
+                finding["state"] == "scope_mismatch" or evidence_id in by_id and by_id[evidence_id] is None
+            ):
+                rejected.add(evidence_id)
+        if not findings:
+            return result
+        rejected.difference_update(finding.get("evidence_id") for finding in findings)
+        if rejected:
+            retained = [env for env in envelopes if isinstance(env, dict) and env.get("id") not in rejected]
+            if not retained and all(finding["state"] == "scope_mismatch" for finding in findings):
+                return {**result, "evidence": [], "status": "unverified", "answer_state": "mismatch",
+                        "message": "요청한 조회 범위와 일치하는 근거를 확인하지 못했습니다."}
+            result = {**result, "evidence": retained}
+        if any(finding["state"] not in ("observed", "empty") for finding in findings):
+            result = {**result, "status": "limited", "answer_state": "partial"}
+        return {**result, "answer_findings": findings}
+
+    def _assess_requirements(self, result: dict) -> dict:
         required = result.get("query_requirements") or []
         if not required or result.get("status") not in ("ok", "limited"):
             return result
@@ -221,7 +325,7 @@ class AnswerNode:
             return approval_prompt(result["approval"], ttl_s=ttl), "fixed"
         if status == "error":
             plan = getattr(self.agent, "query_plan", None) or {}
-            explicit = plan.get("explicit") or plan.get("grounded_read")
+            explicit = plan.get("explicit") or plan.get("grounded_read") or result.get("answer_checks")
             return self._error(question, result, model_route and not explicit)
         if status == "ok" and result.get("answer_mode") in ("verified_facts", "source_excerpts"):
             # CodeAct: the app already read the values from the sources and wrote
@@ -229,6 +333,13 @@ class AnswerNode:
             # (EC2, v10 run) the rephrasing took 207 s and read the dump count
             # as a tamper sign.
             return str(result.get("message", "")), "fixed"
+        if result.get("answer_findings"):
+            matched = (getattr(self.agent, "targets", None) or {}).get("matched") or []
+            notes = ["이름 확인: " + ", ".join(matched)] if matched else []
+            adjusted = [str(item) for item in result.get("adjusted") or [] if isinstance(item, str)]
+            if adjusted:
+                notes.append("※ " + " · ".join(adjusted[:3]))
+            return render_result(result, detail_notes=notes), "fixed"
         if result.get("message"):
             # Guidance a cell already wrote (clarification, need a run, nothing
             # to look up, CodeAct limits). Keep it verbatim.
