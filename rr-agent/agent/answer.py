@@ -280,7 +280,7 @@ def _q(value):
 
 def _not_found(ctx):
     from .korean import josa
-    if ctx["route"] in ("query", "report", "ioc") and ctx["run"]:
+    if ctx["route"] in ("query", "report") and ctx["run"]:
         return f"선택한 분석 결과 {josa(_q(ctx['run']), '을', '를')} 찾을 수 없습니다. '분석 목록'으로 확인한 뒤 /use RUN_ID로 골라 주세요."
     if ctx["case"]:
         return f"{_q(ctx['case'])} 덤프를 찾을 수 없습니다. '덤프 목록'으로 등록된 이름을 확인한 뒤 그 이름으로 다시 말씀해 주세요."
