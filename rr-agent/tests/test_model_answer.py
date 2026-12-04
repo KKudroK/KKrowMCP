@@ -39,6 +39,16 @@ class CheckedAnswerTests(unittest.TestCase):
         self.assertEqual(checked_answer("198.51.100.77로 유출했습니다.", SCREEN, "q"), (None, 1))
         self.assertEqual(checked_answer("소켓 6건 [E-a746650426977789]", SCREEN, "q"), (None, 1))
 
+    def test_a_list_item_keeps_its_number_or_goes_whole(self):
+        text = "통신 6건입니다.\n1. compute-worker pid 6190\n2. compute-worker pid 9999\n3. compute-worker pid 6262"
+        self.assertEqual(checked_answer(text, SCREEN, "q"),
+                         ("통신 6건입니다.\n1. compute-worker pid 6190\n3. compute-worker pid 6262", 1))
+
+    def test_unicode_dashes_in_names_are_plain_dashes(self):
+        text = "compute\u2011worker pid 6190이 storefront\u2011gateway\u20116dc6bf7df8\u2011mpbfp에 있습니다."
+        self.assertEqual(checked_answer(text, SCREEN, "q"),
+                         ("compute-worker pid 6190이 storefront-gateway-6dc6bf7df8-mpbfp에 있습니다.", 0))
+
     def test_nothing_is_none(self):
         self.assertEqual(checked_answer("", SCREEN, "q"), (None, 0))
         self.assertEqual(checked_answer(None, SCREEN, "q"), (None, 0))
@@ -141,7 +151,7 @@ class ModelAnswerTests(unittest.TestCase):
         self.assertEqual(answer, "proc12가 45.9.150.12:80으로 보냈습니다.")
         self.assertEqual(calls, [("get_result", {"run_id": "rs01-s3", "view": "activities", "pod": "pod:payment",
                                                  "limit": 10, "offset": 10})])
-        self.assertIn("추가 행 11~20번째 (전체 24건, 화면 1)", extra)
+        self.assertIn("추가 행 11~20번째 (전체 24건 중 20건 봄, 화면 1)", extra)
         self.assertIn("proc12", extra)
         second, schema = model.seen[1]
         self.assertEqual(second[-2]["role"], "assistant")
