@@ -7,8 +7,9 @@ import re
 
 from mcp_server.rrudrok_cli import GLOBAL_FILTERS, OPTIONS, OPTION_LIMIT
 
-from ..manual import (KIND_WORDS, KINDS, MAX_SCREENS, NEEDS, OPTION_STEMS, OPTION_WORDS, PICK_RULES, POD_SECTIONS, QUERY_VIEWS,
-                      RELATED_QUERIES, REMOVED_SCREENS, SELECTORS, VIEW_MANUAL, VIEW_WORDS, VIEWS)
+from ..manual import (KIND_WORDS, KINDS, MAX_SCREENS, NEEDS, OLD_VERBS, OPTION_STEMS, OPTION_WORDS, PICK_RULES,
+                      POD_SECTIONS, QUERY_VIEWS, RELATED_QUERIES, REMOVED_SCREENS, SELECTORS, VIEW_MANUAL, VIEW_WORDS,
+                      VIEWS)
 from ..router import NO_VIEW, RouteDecision
 from .lookup import comm_prefix, process_selectors
 
@@ -53,6 +54,8 @@ def _screen(item) -> dict:
         raise ValueError("Invalid query plan")
     screen = {"view": view}
     kind, query, section = item.get("kind"), item.get("query"), item.get("section")
+    if view == "activities" and kind in OLD_VERBS:
+        kind = OLD_VERBS[kind]  # a 27204e2 verb: the KAIROS verb for the same act, or none
     if isinstance(kind, str) and kind in KINDS.get(view, ()):
         screen["kind"] = kind
     if (isinstance(query, str) and view in QUERY_VIEWS and 0 < len(query) <= 80
@@ -377,6 +380,37 @@ def _carried(previous) -> set:
 _POD_SCOPED_QUERY_VIEWS = ("pods", "pod", "between", "find")
 
 
+# "그 프로세스가 열고 있는 소켓": a word pointing back at the previous screen.
+_STAGE_NAMED = re.compile(r"(?<![A-Za-z0-9])(S\d{1,2}|T\s*\+\s*\d{1,4})(?![A-Za-z0-9])", re.I)
+_COMPARE_WORDS = re.compile(r"비교|달라|다른\s*점|차이|바뀌|바뀐|변화|대비|compare|diff", re.I)
+
+
+def compared_stage(question: str, run_id: str | None) -> str | None:
+    """The other capture point a comparison question names ("S0이랑 비교해서"), not the current one."""
+    if not _COMPARE_WORDS.search(question or ""):
+        return None
+    current = set(re.split(r"[-_.]+", (run_id or "").casefold()))
+    for match in _STAGE_NAMED.finditer(question):
+        stage = re.sub(r"\s+", "", match[1]).upper()
+        if stage.casefold().replace("+", "plus") not in current:
+            return stage
+    return None
+
+
+_BACK_REFERENCE = re.compile(r"(?<![가-힣A-Za-z0-9])(?:그|이|저|해당|방금|위의|앞의)(?=\s)")
+
+
+def _referenced_text(agent, question: str) -> str:
+    """Rows the question points at: #refs, and the previous screen when it says 그·이·해당.
+
+    A process or search word the model took from those rows has a basis
+    (12-04 EC2: "그 프로세스가 열고 있는 소켓" after telemetry-heart lost the process)."""
+    items = list((getattr(agent, "targets", None) or {}).get("items", ()))
+    if _BACK_REFERENCE.search(question or ""):
+        items += list(((agent.state.get("memo") or {}).get("items") or ())[:10])
+    return " ".join(str(item.get("label") or "") for item in items if isinstance(item, dict))
+
+
 def ground(plan: dict, question: str, *, previous=(), basis: str = "", pod: str | None = None) -> dict:
     """Keep the model's plan; check it against the question; note every change.
 
@@ -463,7 +497,14 @@ def ground(plan: dict, question: str, *, previous=(), basis: str = "", pod: str 
                 view in _PORT_VIEWS and query.isascii() and query.isdigit() and query in text):
             screen.pop("query")
             changes.append(f"질문에 없는 검색어({query})는 빼고 조회")
-        if view == "code" and "query" not in screen and (name := function_name(question)):
+        name = function_name(question) if view == "code" else None
+        if name and screen.get("query") not in (None, name) and screen["query"].lower() in text:
+            # 12-04 EC2: "compute-worker의 main.main 의사코드" came back as code query=compute-worker
+            # (that process's 29 functions). The function the question names is the search; the
+            # process name stays in the question, which picks among same-name candidates.
+            changes.append(f"검색어 {screen['query']} 대신 질문의 함수 이름 {name}로 조회")
+            screen["query"] = name
+        if view == "code" and "query" not in screen and name:
             screen["query"] = name
             changes.append(f"질문의 함수 이름으로 검색어 지정(query={name})")
         named = [k for k in KINDS.get(view, ()) if _names(text, k)] if not whole else []
@@ -646,6 +687,11 @@ def _read_follow_up(agent, original_run, request):
 def _answer_evidence(agent, decision, plan, result):
     if plan["need"] == SHOW or result.get("status") not in {"ok", "limited"}:
         return result
+    if plan["need"] == EXPLAIN and plan.get("intent") in (None, "network_delivery"):
+        # 12-04 EC2: the claim-by-claim explanation took 80-150 s on CPU and was
+        # dropped as unmatched every time (also for the delivery checks, 140 s);
+        # the app's findings and the answer node's short checked answer answer instead.
+        return result
     from .. import query_answer
     from . import query_codeact
 
@@ -701,8 +747,7 @@ def run(agent, decision):
             if plan.get("intent") == "deleted_files" and not any(s["view"] == "files" for s in plan["screens"]):
                 plan.pop("intent")  # 12-03 EC2: intent=deleted_files next to an activities-only plan
             memo_last = (agent.state.get("memo") or {}).get("last") or {}
-            referenced = " ".join(str(item.get("label") or "") for item in
-                                  (getattr(agent, "targets", None) or {}).get("items", ()))
+            referenced = _referenced_text(agent, question)
             named_pod = ((getattr(agent, "targets", None) or {}).get("pod") or {}).get("label")
             plan = ground(plan, question, previous=memo_last.get("screens") or (), basis=referenced,
                           pod=named_pod or agent.state.get("focus", {}).get("pod_label"))
@@ -746,6 +791,9 @@ def run(agent, decision):
                 r"수집\s*범위|커버리지|coverage|빠진\s*(?:노드|파드)|메모리를\s*어디까지", question, re.I):
             _record(agent, decision, "fixed", "summary", {})
             return analyze.read_coverage(agent)
+        if not plan.get("compare") and (stage := compared_stage(question, agent.state.get("run_id"))):
+            plan["compare"] = stage  # 12-04 EC2: "S0이랑 비교해서 …" came back without compare
+            plan.setdefault("adjusted", []).append(f"질문의 {stage}와 비교")
         if plan.get("compare"):
             _record(agent, decision, "fixed", screens[0]["view"], {})
             return lookup.compare_runs(agent, plan["compare"], screens[0])

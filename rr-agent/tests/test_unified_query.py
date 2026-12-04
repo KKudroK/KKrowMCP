@@ -64,9 +64,9 @@ class UnifiedQueryTests(unittest.TestCase):
             result = self.agent.handle("192.0.2.71로 전송한 기록 보여 줘")
 
         self.assertEqual(result["status"], "ok")
-        respond.assert_called_once()
-        self.assertEqual(respond.call_args.args[1]["intent"], "network_delivery")
-        self.assertIsNone(respond.call_args.kwargs["codeact"])
+        # 12-04 EC2: the claim-by-claim explanation of the four checks took 140 s and was
+        # dropped; the app's findings answer, so the model explanation is not called.
+        respond.assert_not_called()
         reads = [call.args[1]["view"] for call in self.service.call.call_args_list if call.args[0] == "find_rows"]
         self.assertEqual(reads, ["sockets", "conntrack", "sessions", "activities"])
 

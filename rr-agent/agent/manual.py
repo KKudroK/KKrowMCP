@@ -39,13 +39,19 @@ KINDS = {
     "sessions": ("http", "grpc", "tls", "k8s_api"),
     "host-accesses": ("held_file", "mapped_mount", "device_node"),
     "indicators": ("ip", "domain", "url", "sha256"),
-    "activities": ("spawn", "execute", "load", "open", "read", "write", "listen", "connect", "accept", "send",
-                   "receive", "attach", "trace", "change_identity", "enter", "modify", "delete"),
+    # rrudrok 62873ad (12-04): the KAIROS 9 verbs replace the 17 of 27204e2.
+    "activities": ("start", "close", "clone", "open", "exec", "read", "write", "send", "receive"),
     "timeline": ("in_progress", "retained", "residual"),
     "code": ("go", "c", "rust"),
     "diagnostics": ("warning", "error"),
     "namespaces": ("net",),
 }
+# Verbs of rrudrok 27204e2 that 62873ad dropped, and the KAIROS verb that now
+# records the same act. None: no verb does; the screen keeps its query and
+# drops the verb (an address someone connected to shows both send and receive).
+OLD_VERBS = {"spawn": "clone", "execute": "exec", "load": "open", "modify": "write", "accept": "receive",
+             "connect": None, "listen": None, "attach": None, "trace": None, "change_identity": None,
+             "enter": None, "delete": None}
 # Words that name each kind in a question (lower case). The model chooses
 # kinds by meaning; these words only fill a kind the model left out, and tell
 # a condition the question names apart from one carried over from the
@@ -89,23 +95,15 @@ KIND_WORDS = {
     "domain": ("도메인",),
     "url": ("url 목록", "주소 목록"),
     "sha256": ("sha256", "해시값", "파일 해시"),
-    "spawn": ("spawn", "자식 프로세스", "프로세스를 띄운", "프로세스를 만든"),
-    "execute": ("execve", "실행한 파일", "실행 기록"),
-    "load": ("라이브러리 로드", "로드한", "불러온 라이브러리"),
-    "open": ("연 파일", "파일을 연", "열어 본"),
+    "start": ("컨테이너 안에서 시작", "컨테이너에서 시작", "kubectl exec"),
+    "close": ("프로세스 종료 기록", "exit 기록"),
+    "clone": ("spawn", "fork", "자식 프로세스", "프로세스를 띄운", "프로세스를 만든"),
+    "exec": ("execve", "실행한 파일", "실행 기록"),
+    "open": ("연 파일", "파일을 연", "열어 본", "라이브러리 로드", "불러온 라이브러리"),
     "read": ("읽은 파일", "읽은 데이터"),
-    "write": ("쓴 파일", "기록한 파일", "쓴 데이터"),
-    "listen": ("리슨", "대기 포트", "열어 둔 포트"),
-    "connect": ("접속한", "연결한 곳", "연결을 시도"),
-    "accept": ("접속을 받은", "연결을 받은"),
+    "write": ("쓴 파일", "기록한 파일", "쓴 데이터", "수정한 파일"),
     "send": ("보낸", "전송한", "유출"),
-    "receive": ("받은 데이터", "수신한"),
-    "attach": ("붙은 프로세스",),
-    "trace": ("ptrace", "추적한"),
-    "change_identity": ("권한 상승", "setuid", "신원 변경", "권한을 바꾼"),
-    "enter": ("setns", "nsenter", "네임스페이스 진입", "네임스페이스에 들어간"),
-    "modify": ("수정한", "변경한 파일"),
-    "delete": ("삭제한 파일", "지운 파일", "unlink"),
+    "receive": ("받은 데이터", "수신한", "접속을 받은", "연결을 받은"),
     "in_progress": ("진행 중이던", "진행 중인"),
     "retained": ("보존된",),
     "residual": ("잔존", "남은 흔적"),
@@ -146,7 +144,7 @@ OPTION_WORDS = {
     "bindings": {"socket": ("소켓", "socket")},
 }
 OPTION_STEMS = {
-    "sockets": {"filters": ("필터", "bpf"), "timewait": ("time", "타임", "끊긴", "남은 연결")},
+    "sockets": {"filters": ("필터", "bpf", "붙은", "붙인", "attach"), "timewait": ("time", "타임", "끊긴", "남은 연결")},
     "secrets": {"cross_pod": ("여러", "다른 파드", "파드 간", "파드들", "같은", "곳"),
                 "cross_node": ("노드",),
                 "sightings": ("같은", "어디", "어느", "발견", "출현", "곳")},
@@ -228,7 +226,7 @@ PLAN_SCREENS = """[화면] 화면 이름 뒤 괄호가 그 화면에만 쓰는 k
 프로세스·코드: processes 프로세스(query=이름 앞부분; kind live=실행 중, exited_slab=종료 뒤 커널에 남은 프로세스, core_only=코어 덤프에만, census_only=목록에만; option unlinked=실행 파일이 삭제됨, cred=권한·자격이 바뀜). code 메모리에서 복원한 함수(query=함수 이름 예 main.main; kind go, c, rust). vmas 메모리 매핑(query=경로). goroutines Go 고루틴·스택(query=함수). objects 런타임 객체(query=검색어). bindings Go 객체와 커널 자원 연결(option socket=소켓 연결만).
 통신·데이터: sockets 소켓과 소유 프로세스·파드(query=IP나 포트; option filters=소켓에 붙은 cBPF·BPF 패킷 필터, timewait=TIME_WAIT로 남은 연결). conntrack 커널 연결 추적, 끝난 연결 흔적(query=IP나 포트). between 파드·노드 사이 통신 관계(query=상대 파드·IP; option cross_node=서로 다른 노드 사이만). sessions 복원한 요청·세션(kind http, grpc, tls, k8s_api; query=URI·호스트·IP). buffers 소켓·런타임 버퍼(query=텍스트). carved 복원한 프로토콜·본문 조각(query=텍스트).
 흔적·자격증명: secrets 자격증명(kind k8s_sa_jwt=SA 토큰, env_secret=환경변수 비밀, runtime_credential=런타임 자격, symmetric_key=대칭키, bearer_token, db_credential=DB 계정·비밀번호, cloud_credential=클라우드·IMDS 자격, tls_private_key=TLS 개인키; option cross_pod=같은 값이 여러 파드에, cross_node=여러 노드에, sightings=값이 발견된 위치). drift 컨테이너 시작 뒤 변조 흔적(query=경로; kind memfd_fileless=파일 없이 메모리에서 실행, identity_mismatch=이름·경로 위장, modified_exec_vma=실행 메모리 변조, unlinked_artifact=삭제됐지만 남은 파일, host_socket_mount=호스트 소켓 마운트, writable_container_artifact=새로 쓴 파일, temporary_archive=임시 압축, host_persistence_config=호스트 자동 실행 설정, host_build_artifact, oci_image_document; option unlinked=링크가 끊긴 것만). files 파일·페이지 캐시(query=경로; option unlinked=삭제된 파일, cached=캐시에 남은 파일). open-files 지금 열려 있는 파일 디스크립터(query=경로). host-accesses 호스트 자원 접근(kind held_file=호스트 파일을 열고 있음, mapped_mount=호스트 경로 마운트, device_node=장치 파일). namespaces 네임스페이스(kind net=네트워크; option host=호스트 네임스페이스를 같이 씀, hostNetwork). indicators 결과의 지표(kind ip, domain, url, sha256; query=값). find 모든 색인에서 검색어 하나(query 필수).
-행위·시간: activities 누가 무엇을 했는지(query=대상; kind는 동사: spawn=자식 프로세스 생성, execute=실행, load=라이브러리 로드, open=열기, read=읽기, write=쓰기, listen=포트 대기, connect=접속·연결 시도, accept=접속 받음, send=보냄·내보냄, receive=받음, attach=부착, trace=ptrace 추적, change_identity=권한·신원 변경, enter=네임스페이스 진입, modify=수정, delete=삭제). timeline 시간순 행위(kind in_progress=수집 순간 진행 중, retained=남아 있음, residual=잔존 흔적). log 커널 로그(query=검색어)."""
+행위·시간: activities 누가 무엇을 했는지(query=대상; kind는 동사 9가지: start=컨테이너 안에서 프로세스 시작, close=프로세스 종료, clone=자식 프로세스 생성, open=파일 열기, exec=파일 실행, read=읽기, write=쓰기, send=보냄·내보냄, receive=받음. 어떤 주소에 접속·연결한 프로세스는 sockets와 함께 kind 없이 query=그 주소로 본다. 삭제·권한 변경·네임스페이스 진입을 나타내는 동사는 없다). timeline 시간순 행위(kind in_progress=수집 순간 진행 중, retained=남아 있음, residual=잔존 흔적). log 커널 로그(query=검색어)."""
 
 ROUTE_MANUAL = """[칸 설명서]
 server (서버 관리) — 덤프 안의 내용은 보지 않는다.
@@ -276,7 +274,7 @@ VIEW_MANUAL = """[화면 설명서] rrudrok 분석 결과 화면. 화면 하나�
 - namespaces: 네임스페이스 및 소속. kind net은 네트워크 네임스페이스, option host는 호스트 네임스페이스에 한정한다.
 - indicators: 결과에서 뽑은 사실 지표(IP, 도메인, URL, SHA-256)와 나온 곳. kind: ip, domain, url, sha256. query는 값 검색어.
 5단계 행위·시간
-- activities: 누가(프로세스) 무엇을 했는지(17가지 동사: spawn, execute, load, open, read, write, listen, connect, accept, send, receive, attach, trace, change_identity, enter, modify, delete)와 대상. kind는 동사, query는 대상 이름.
+- activities: 누가(프로세스) 무엇을 했는지(KAIROS 9가지 동사: start, close, clone, open, exec, read, write, send, receive)와 대상. kind는 동사, query는 대상 이름. 접속·연결은 sockets와 함께 kind 없이 query=상대 주소. 삭제한 파일은 files option unlinked.
 - timeline: 행위와 수집 시각을 시간순으로. kind: in_progress(수집 순간 진행 중), retained(남아 있음), residual(잔존).
 - log: 커널 로그(dmesg). query는 메시지 검색어.
 - find: 프로세스·파일·소켓·세션·변조·코드·지표 등 색인된 필드에서 검색어 하나를 찾는다. 어느 화면인지 모를 때. query 필수.

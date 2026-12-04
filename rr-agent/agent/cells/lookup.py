@@ -356,11 +356,17 @@ def compare_runs(agent, alias, screen):
     elif _STAGE.fullmatch(alias):
         def stage(name):
             parts = re.split(r"[-_.]+", name.casefold())
-            return next(((tuple(parts[:index]), part.replace("+", "plus"))
-                         for index, part in enumerate(parts) if index and _STAGE.fullmatch(part)), (None, None))
+            return next(((tuple(parts[:index]), part.replace("+", "plus"), tuple(parts[index + 1:]))
+                         for index, part in enumerate(parts) if index and _STAGE.fullmatch(part)), (None, None, ()))
 
-        family, _ = stage(current)
-        candidates = [name for name in names if family and stage(name) == (family, alias.casefold().replace("+", "plus"))]
+        family, _, tail = stage(current)
+        wanted = alias.casefold().replace("+", "plus")
+        candidates = [name for name in names if family and stage(name)[:2] == (family, wanted)]
+        # The same stage analyzed twice (12-04: rrudrok 27204e2 and 62873ad runs side by side):
+        # the run from the same batch as the current one (same name after the stage).
+        same_batch = [name for name in candidates if stage(name)[2] == tail]
+        if len(candidates) > 1 and len(same_batch) == 1:
+            candidates = same_batch
     else:
         candidates = []
     if len(candidates) != 1:

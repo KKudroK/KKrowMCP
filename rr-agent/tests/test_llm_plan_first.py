@@ -36,8 +36,8 @@ class KeepTheModelPlanTests(unittest.TestCase):
         self.assertEqual(grounded["screens"], [{"view": "drift"}])
 
     def test_an_invented_search_word_or_process_is_dropped(self):
-        grounded = ground(plan({"view": "activities", "kind": "connect", "query": "10.9.9.9"}), "누가 접속했어?")
-        self.assertEqual(grounded["screens"], [{"view": "activities", "kind": "connect"}])
+        grounded = ground(plan({"view": "activities", "kind": "send", "query": "10.9.9.9"}), "누가 데이터를 보냈어?")
+        self.assertEqual(grounded["screens"], [{"view": "activities", "kind": "send"}])
         grounded = ground(plan({"view": "open-files", "process": "xmrig"}), "열린 파일 보여 줘")
         self.assertEqual(grounded["screens"], [{"view": "open-files"}])
         grounded = ground(plan({"view": "open-files", "process": "pkt-observer"}), "pkt-observer가 열어둔 fd 목록")
@@ -105,6 +105,95 @@ class ExplanationNoteTests(unittest.TestCase):
         self.assertEqual(result["explanation"], "rejected")
         self.assertEqual(result["notes"][0], "a")
         self.assertIn("근거 값과 맞지 않아", result["notes"][1])
+
+
+class KairosVerbTests(unittest.TestCase):
+    """rrudrok 62873ad keeps 9 activity verbs (KAIROS); a 27204e2 verb maps to the verb for the same act."""
+
+    def test_an_old_verb_becomes_the_kairos_verb(self):
+        for old, new in (("spawn", "clone"), ("execute", "exec"), ("accept", "receive"), ("load", "open")):
+            grounded = ground(plan({"view": "activities", "kind": old}), "기록 보여 줘")
+            self.assertEqual(grounded["screens"], [{"view": "activities", "kind": new}], old)
+
+    def test_an_address_someone_connected_to_keeps_the_address_without_a_verb(self):
+        grounded = ground(plan({"view": "activities", "kind": "connect", "query": "147.75.47.199"}),
+                          "147.75.47.199에 접속한 프로세스 누구야?")
+        self.assertEqual(grounded["screens"], [{"view": "activities", "query": "147.75.47.199"}])
+
+    def test_the_planner_offers_only_the_nine_verbs(self):
+        from agent.manual import KINDS
+        self.assertEqual(KINDS["activities"],
+                         ("start", "close", "clone", "open", "exec", "read", "write", "send", "receive"))
+
+
+class CompareRunTests(unittest.TestCase):
+    """compare=S0 names a stage; with one stage analyzed twice the same batch wins (12-04)."""
+
+    def compare(self, current, runs):
+        from unittest import mock
+        from types import SimpleNamespace
+        from agent.cells import lookup, query_fixed
+        agent = SimpleNamespace(state={"run_id": current})
+        catalog = {"runs": [{"run_id": name, "status": "complete"} for name in runs]}
+        seen = []
+        def run(agent, decision, run_id=None, **kwargs):
+            seen.append(run_id)
+            return {"status": "ok", "summary": run_id, "answer_checks": []}
+        with mock.patch.object(lookup.memo, "load_catalog", return_value=catalog), \
+                mock.patch.object(query_fixed, "run", side_effect=run):
+            result = lookup.compare_runs(agent, "S0", {"view": "between", "option": ["cross_node"]})
+        return result, seen
+
+    def test_the_same_batch_wins_when_a_stage_was_analyzed_twice(self):
+        current = "rs01-s2-20261204-62873ad"
+        runs = [current, "rs01-s0-20261202-import-c25daac", "rs01-s0-20261204-62873ad", "rs07-s0-20261204-62873ad"]
+        result, seen = self.compare(current, runs)
+        self.assertEqual(seen, ["rs01-s0-20261204-62873ad", current])
+
+    def test_two_runs_of_the_stage_from_other_batches_still_ask(self):
+        current = "rs01-s2-20261205-abc"
+        runs = [current, "rs01-s0-20261202-import-c25daac", "rs01-s0-20261204-62873ad"]
+        result, seen = self.compare(current, runs)
+        self.assertEqual(result["status"], "clarification")
+        self.assertEqual(seen, [])
+
+
+class BackReferenceTests(unittest.TestCase):
+    """12-04 EC2: "그 프로세스가 열고 있는 소켓" kept telemetry-heart from the previous screen."""
+
+    def agent(self, labels):
+        from types import SimpleNamespace
+        return SimpleNamespace(targets={}, state={"memo": {"items": [{"label": label} for label in labels]}})
+
+    def test_a_back_reference_reads_the_previous_rows(self):
+        from agent.cells.query import _referenced_text
+        agent = self.agent(["pid 4434 telemetry-heart · /tmp/telemetry-heartbeat · 실행 중"])
+        basis = _referenced_text(agent, "그 프로세스가 열고 있는 소켓 보여 줘")
+        grounded = ground(plan({"view": "sockets", "process": "telemetry-heart"}),
+                          "그 프로세스가 열고 있는 소켓 보여 줘", basis=basis)
+        self.assertEqual(grounded["screens"], [{"view": "sockets", "process_comm": "telemetry-heart"}])
+
+    def test_without_a_back_reference_the_previous_rows_are_no_basis(self):
+        from agent.cells.query import _referenced_text
+        agent = self.agent(["pid 4434 telemetry-heart · 실행 중"])
+        self.assertEqual(_referenced_text(agent, "소켓 목록 보여 줘"), "")
+        self.assertEqual(_referenced_text(agent, "이게 뭐야"), "")
+
+
+class ComparedStageTests(unittest.TestCase):
+    def test_the_other_stage_in_a_comparison_question(self):
+        from agent.cells.query import compared_stage
+        run = "rs01-s2-20261204-62873ad"
+        self.assertEqual(compared_stage("S0이랑 비교해서 노드끼리 통신 관계 어떻게 달라졌어?", run), "S0")
+        self.assertEqual(compared_stage("T+60과 차이 보여 줘", "rs01-tplus300-20261204-62873ad"), "T+60")
+        self.assertIsNone(compared_stage("S0 파드 목록 보여 줘", run))
+        self.assertIsNone(compared_stage("S2랑 비교해 줘", run))
+
+
+class CodeQueryTests(unittest.TestCase):
+    def test_the_function_the_question_names_is_the_code_search(self):
+        grounded = ground(plan({"view": "code", "query": "compute-worker"}), "compute-worker의 main.main 의사코드 보여 줘")
+        self.assertEqual(grounded["screens"], [{"view": "code", "query": "main.main"}])
 
 
 if __name__ == "__main__":
