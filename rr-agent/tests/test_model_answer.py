@@ -147,7 +147,8 @@ class ModelAnswerTests(unittest.TestCase):
         env = envelope("activities", 24, data=first, run_id="rs01-s3",
                        selector={"pod": "pod:payment", "limit": 10, "offset": 0})
         model = Model({"answer": "", "more": [1]}, {"answer": "proc12가 45.9.150.12:80으로 보냈습니다.", "more": []})
-        answer, extra = self.answer(make_agent(model, calls=calls), {"status": "ok", "evidence": [env]})
+        answer, extra = self.answer(make_agent(model, calls=calls), {"status": "ok", "evidence": [env]},
+                                    question="payment 파드 행위 전부 보여 줘")
         self.assertEqual(answer, "proc12가 45.9.150.12:80으로 보냈습니다.")
         self.assertEqual(calls, [("get_result", {"run_id": "rs01-s3", "view": "activities", "pod": "pod:payment",
                                                  "limit": 10, "offset": 10})])
@@ -164,7 +165,8 @@ class ModelAnswerTests(unittest.TestCase):
         env = envelope("activities", 24, data=[activity(i) for i in range(1, 11)], run_id="rs01-s3",
                        selector={"where": {"object": "45.9.150"}, "fields": [], "limit": 10})
         model = Model({"answer": "", "more": [1]}, {"answer": "proc11도 있습니다.", "more": []})
-        answer, extra = self.answer(make_agent(model, calls=calls), {"status": "ok", "evidence": [env]})
+        answer, extra = self.answer(make_agent(model, calls=calls), {"status": "ok", "evidence": [env]},
+                                    question="45.9.150으로 보낸 행위 모두 찾아 줘")
         self.assertEqual(calls[0][0], "find_rows")
         self.assertEqual(calls[0][1]["limit"], 20)
         self.assertNotIn("fields", calls[0][1])
@@ -177,10 +179,29 @@ class ModelAnswerTests(unittest.TestCase):
                        selector={"limit": 10, "offset": 0})
         agent = make_agent(Model({"answer": "", "more": [1]}, {"answer": "본 행으로는 소켓 6건입니다."}), calls=[])
         agent.call = lambda name, args: {"status": "error"}
-        self.assertEqual(self.answer(agent, {"status": "ok", "evidence": [env]}), ("본 행으로는 소켓 6건입니다.", ""))
+        self.assertEqual(self.answer(agent, {"status": "ok", "evidence": [env]}, question="행위 전부 보여 줘"),
+                         ("본 행으로는 소켓 6건입니다.", ""))
         last, schema = agent.model.seen[1]
         self.assertIn("추가 행을 가져오지 못했습니다", last[-1]["content"])
         self.assertNotIn("more", schema["properties"])
+
+
+class MoreRowsGateTests(unittest.TestCase):
+    def env(self):
+        return envelope("activities", 24, data=[activity(i) for i in range(1, 11)], run_id="rs01-s3",
+                        selector={"limit": 10, "offset": 0})
+
+    def test_a_list_question_is_answered_from_the_visible_rows(self):
+        model = Model({"answer": "소켓 6건입니다."})
+        AnswerNode(make_agent(model, calls=[]))._model_answer("파드 목록 보여 줘", {"status": "ok", "evidence": [self.env()]}, SCREEN)
+        self.assertNotIn("more", model.seen[0][1]["properties"])
+
+    def test_an_answer_written_with_more_is_kept_and_no_rows_are_read(self):
+        calls = []
+        model = Model({"answer": "소켓 6건입니다.", "more": [1]})
+        got = AnswerNode(make_agent(model, calls=calls))._model_answer(
+            "행위 전부 보여 줘", {"status": "ok", "evidence": [self.env()]}, SCREEN)
+        self.assertEqual((got, calls, len(model.seen)), (("소켓 6건입니다.", ""), [], 1))
 
 
 class EveryQuestionTests(unittest.TestCase):
