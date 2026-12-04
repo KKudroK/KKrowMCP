@@ -218,7 +218,8 @@ def update(state: dict, question: str, decision, result: dict, message: str, sou
                     "view": shown, "action": getattr(decision, "action", None),
                     "status": status if isinstance(status, str) else None,
                     "screens": _plan_screens(screens) if getattr(decision, "route", None) == "query" else []}
-    memo["asked"] = ({"question": clean(message, 160), "route": decision.route, "action": decision.action}
+    asked = result.get("asked_back") if isinstance(result.get("asked_back"), str) else message
+    memo["asked"] = ({"question": clean(asked, 160), "route": decision.route, "action": decision.action}
                      if status == "clarification" and decision is not None and decision.route != "none" else None)
     if memo["asked"] and result.get("clarification_kind") == "code_unit":
         memo["asked"].update(kind="code_unit", run_id=state.get("run_id"))

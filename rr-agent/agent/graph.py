@@ -172,7 +172,8 @@ class InvestigationAgent:
         try:
             command = self._command(question)
             if command is not None:
-                return self._finish(question, command)
+                # /use, /pod, /help: CLI commands, not questions; the answer node shows them as they are.
+                return self._finish(question, dict(command, command=True))
             if self.offline:
                 from . import code_followup
                 if (followup := code_followup.answer(self, question)) is not None:
@@ -374,6 +375,9 @@ class InvestigationAgent:
         """Run the answer node once and record which path wrote the text."""
         result = self.answer.assess(result)
         message, source = self.answer.compose(question, result)
+        if result.get("status") == "clarification" and isinstance(result.get("message"), str):
+            # The question the app asked back, without the model's words around it (memo.asked).
+            return dict(result, message=message, answer_node=source, asked_back=result["message"])
         return dict(result, message=message, answer_node=source)
 
     def _finish(self, question, result, same_turn=False):
