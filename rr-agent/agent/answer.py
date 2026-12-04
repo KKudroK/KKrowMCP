@@ -141,6 +141,11 @@ _MORE_RULE = (
     "질문이 묻는 항목을 다 말하려면 뒤의 행이 꼭 있어야 할 때만 answer를 비우고 more에 아래 '더 볼 수 있는 화면'의 "
     "번호를 넣는다. 그러면 다음 10행을 받는다."
 )
+_PURPOSE_RULE = (
+    "이번 질문은 이 함수가 무슨 함수인지 묻는다. 호출하는 함수, 문자열, 의사코드를 근거로 첫 문장에서 "
+    "'이 함수는 ~하는 함수로 해석됩니다'처럼 무엇을 하는 함수인지 말하고, 이어서 그렇게 본 근거가 된 호출과 문자열을 짧게 든다. "
+    "변수에 무엇이 대입되는지 줄 단위로 설명하지 않는다. 근거가 부족하면 그렇다고 말한다."
+)
 # More rows are offered only when the question asks for every item. On 12-04 (EC2) the
 # model asked for more pods on "파드 목록 보여 줘" in both runs (209 s, 285 s) and
 # answered with the extra rows instead of the question.
@@ -601,6 +606,8 @@ class AnswerNode:
             rule = "\n\n" + _MORE_RULE + "\n더 볼 수 있는 화면:\n" + "\n".join(
                 f"{page['n']}) {TITLES.get(page['env'].get('view'), page['env'].get('view'))} "
                 f"전체 {page['total']}건 중 {page['seen']}건 봄" for page in pages)
+        if result.get("code_question") == "purpose":
+            rule += "\n\n" + _PURPOSE_RULE
         material = answer_input(question, getattr(self.agent, "query_plan", None), result, shown,
                                 room - len(_ANSWER_SYSTEM) - len(rule) - 20)
         messages = ([*prefix, {"role": "user", "content": "[답변]\n" + _ANSWER_SYSTEM + rule + "\n\n" + material}]

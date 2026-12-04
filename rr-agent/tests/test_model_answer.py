@@ -233,6 +233,13 @@ class EveryQuestionTests(unittest.TestCase):
                                     {"answer": "조회가 끝나지 않았습니다. 범위를 좁혀 다시 물어봐 주세요."})
         self.assertTrue(text.startswith("조회가 끝나지 않았습니다."))
 
+    def test_a_what_kind_of_function_question_asks_for_the_role_first(self):
+        result = {"status": "ok", "answer_mode": "code_followup", "code_question": "purpose",
+                  "message": "main.main [E-0123456789abcdef]\n호출하는 함수: net.DialTimeout\n문자열: \"198.51.100.77:3333\""}
+        (text, _), model = self.compose(result, {"answer": "이 함수는 198.51.100.77:3333에 접속하는 함수로 해석됩니다."})
+        self.assertIn("'이 함수는 ~하는 함수로 해석됩니다'", "\n".join(m["content"] for m in model.seen[0][0]))
+        self.assertTrue(text.startswith("이 함수는 198.51.100.77:3333에 접속하는 함수로 해석됩니다."))
+
     def test_cli_commands_and_model_errors_do_not_call_the_model(self):
         (text, _), model = self.compose({"status": "ok", "message": "run 선택: rs01-s3", "command": True})
         self.assertEqual((text, model.seen), ("run 선택: rs01-s3", []))
