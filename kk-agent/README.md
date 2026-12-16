@@ -11,7 +11,7 @@ cd mcp/kk-agent
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install .
-ollama pull gpt-oss:120b  # config.toml의 모델(약 65 GB). gpt-oss:20b·qwen3:0.6b는 가벼운 시험용
+ollama pull gpt-oss:20b   # config.toml의 모델. qwen3:0.6b는 가벼운 시험용
 docker build -t rr-codeact-runner:1 sandbox
 kk-agent --config ./config.toml --mcp
 ```
@@ -122,7 +122,7 @@ python cli.py --config ./config.toml --offline --run previous-w1 --once "전체 
 
 `--mcp`는 실제 Python MCP SDK의 stdio 서버에 연결한다. 기본 모드는 동일한 서비스 구현을 프로세스 안에서 호출한다. 두 모드의 승인과 조회 정책은 같다. MCP 서버는 외부 HTTP 포트를 열지 않는다.
 
-`gpt-oss` 모델은 `/api/generate`의 `raw=true`로 Harmony 프롬프트를 앱이 직접 쓴다. `[model] reasoning`(기본 `medium`, `off`·`low`·`high`)이 켜져 있으면 앱의 지시는 developer 메시지에, 추론 수준은 system 메시지에 넣고, 모델이 analysis 채널에서 먼저 생각한 뒤(첫 호출, 채널 표시에서 멈춤) final 채널에 스키마에 맞는 JSON을 쓴다(두 번째 호출). `off`는 생각 없이 final 채널부터 쓰는 이전 방식이다. 생각, 앞 질답(최근 4턴), 결과 행이 들어갈 자리가 필요해 코드의 `num_ctx` 기본값은 65536이고, 이 저장소의 `config.toml`은 `gpt-oss:120b`에 맞춰 16384를 쓴다. JSON 스키마는 답에만 전달하며, 모델이 출력한 코드는 기존 CodeAct 검증과 Docker 경로를 거친다. 이 경로는 Ollama가 텍스트를 내장 `python` 호출로 해석하다 HTTP 500을 반환한 문제를 피하기 위한 것이다. 다른 모델(Qwen 등)은 `/api/chat`을 사용하고, reasoning이 켜져 있으면 `think=true`로 보낸다. 오류 메시지는 시간 초과, 토큰 잘림, 도구 호출 해석 오류를 구분한다.
+`gpt-oss` 모델은 `/api/generate`의 `raw=true`로 Harmony 프롬프트를 앱이 직접 쓴다. `[model] reasoning`(기본 `medium`, `off`·`low`·`high`)이 켜져 있으면 앱의 지시는 developer 메시지에, 추론 수준은 system 메시지에 넣고, 모델이 analysis 채널에서 먼저 생각한 뒤(첫 호출, 채널 표시에서 멈춤) final 채널에 스키마에 맞는 JSON을 쓴다(두 번째 호출). `off`는 생각 없이 final 채널부터 쓰는 이전 방식이다. 생각, 앞 질답(최근 4턴), 결과 행이 들어갈 자리가 필요해 코드의 `num_ctx` 기본값은 65536이고, 이 저장소의 `config.toml`은 16384를 쓴다. JSON 스키마는 답에만 전달하며, 모델이 출력한 코드는 기존 CodeAct 검증과 Docker 경로를 거친다. 이 경로는 Ollama가 텍스트를 내장 `python` 호출로 해석하다 HTTP 500을 반환한 문제를 피하기 위한 것이다. 다른 모델(Qwen 등)은 `/api/chat`을 사용하고, reasoning이 켜져 있으면 `think=true`로 보낸다. 오류 메시지는 시간 초과, 토큰 잘림, 도구 호출 해석 오류를 구분한다.
 
 2026-11-25 수정은 로컬 회귀 테스트 후 EC2에도 배포했다. 실제 `gpt-oss:20b` 재실험에서 모델 요청 4회가 HTTP 200이었고, Docker 실행과 `sessions` 조회는 성공했다. 후속 생성은 1,024토큰에 걸려 최종 조사를 완료하지 못했다. 토큰·시간·Docker 제한은 유지하며, EC2는 다시 중지했다.
 
@@ -180,7 +180,7 @@ python scripts/scenario_check.py --config config.toml --run RUN_ID --out scenari
 
 `deploy/setup_ec2.sh`와 `deploy/preflight.py`는 Ubuntu에서 환경을 확인한다. 설치 스크립트는 기본 읽기 전용이며 `--apply`일 때만 적용한다. Docker는 새 브리지나 iptables 규칙을 만들지 않고, Ollama는 loopback과 CPU 실행으로 제한한다. 기존 K3s의 bundled containerd, 사용자 그룹, 보안 그룹을 변경하지 않는다.
 
-모델 예산은 기본 `--model gpt-oss:120b --ollama-memory 48G --ollama-cpus 6`(g6e.2xlarge: L40S 48 GB·RAM 64 GiB, GPU에 다 안 들어가는 층은 RAM에 둠)이며, 시험용으로 `--model gpt-oss:20b --ollama-memory 16G --ollama-cpus 4`나 `--model qwen3:1.7b --ollama-memory 4G --ollama-cpus 2`처럼 바꿀 수 있다. 디스크는 80 GiB 이상 비어 있어야 한다. 이는 Ollama의 예산이며 CodeAct 컨테이너는 계속 1CPU·512MB다. CPU 서버에서 긴 코드 생성이 필요하면 서버 설정의 `[model] timeout_s = 180`으로 응답 대기를 조정한다. 기본값은 90초이며 정수 1~300초만 허용한다. 컨테이너 실행 시간 제한은 60초다.
+모델 예산은 기본 `--model gpt-oss:20b --ollama-memory 16G --ollama-cpus 4`(r7i.xlarge)이며, 시험용으로 `--model qwen3:1.7b --ollama-memory 4G --ollama-cpus 2`처럼 바꿀 수 있다. 이는 Ollama의 예산이며 CodeAct 컨테이너는 계속 1CPU·512MB다. CPU 서버에서 긴 코드 생성이 필요하면 서버 설정의 `[model] timeout_s = 180`으로 응답 대기를 조정한다. 기본값은 90초이며 정수 1~300초만 허용한다. 컨테이너 실행 시간 제한은 60초다.
 
 `deploy/install_collectors.sh`는 고정 해시의 실제 PodDump·KernelDump를 설치한다. `deploy/build_rrudrok.sh`는 별도로 검증한 f5a46fe 소스와 Rust 1.97.1로 Linux 실행 파일을 빌드한다. 현재 커널의 디버그 패키지가 일반 저장소에 없었던 2026-11-24 배포에는 `deploy/complete_symbols.sh`를 사용했다. 이 파일은 특정 커널과 Canonical 빌드에 고정되어 있으며 패키지 해시와 실행 커널의 Build ID를 모두 검사한다.
 

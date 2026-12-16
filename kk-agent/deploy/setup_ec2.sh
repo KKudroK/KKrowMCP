@@ -9,12 +9,12 @@ RR_SETUP_APP_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 RR_SETUP_DATA_ROOT=/data/rr-agent
 RR_SETUP_PYTHON=
 RR_SETUP_RRUDROK=rrudrok
-RR_SETUP_MODEL=gpt-oss:120b  # the model config.toml uses (g6e.2xlarge: L40S 48 GB + 64 GiB RAM)
+RR_SETUP_MODEL=gpt-oss:20b  # the model config.toml uses (r7i.xlarge CPU)
 RR_SETUP_SKIP_DOCKER=0
 RR_SETUP_SKIP_OLLAMA=0
-RR_SETUP_MIN_FREE_GIB=80  # gpt-oss:120b is about 65 GB on disk
-RR_SETUP_OLLAMA_MEMORY=48G  # the layers that do not fit in GPU memory stay in RAM
-RR_SETUP_OLLAMA_CPUS=6
+RR_SETUP_MIN_FREE_GIB=20  # gpt-oss:20b is about 13 GiB on disk
+RR_SETUP_OLLAMA_MEMORY=16G
+RR_SETUP_OLLAMA_CPUS=4
 
 die() { printf '%s\n' "ERROR: $*" >&2; exit 1; }
 usage() {
