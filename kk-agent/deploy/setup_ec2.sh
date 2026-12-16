@@ -9,12 +9,12 @@ RR_SETUP_APP_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 RR_SETUP_DATA_ROOT=/data/rr-agent
 RR_SETUP_PYTHON=
 RR_SETUP_RRUDROK=rrudrok
-RR_SETUP_MODEL=gpt-oss:20b  # the model config.toml uses (r7i.xlarge CPU)
+RR_SETUP_MODEL=gpt-oss:120b  # the model config.toml uses (g6e.2xlarge: L40S 48 GB + 64 GiB RAM)
 RR_SETUP_SKIP_DOCKER=0
 RR_SETUP_SKIP_OLLAMA=0
-RR_SETUP_MIN_FREE_GIB=20  # gpt-oss:20b is about 13 GiB on disk
-RR_SETUP_OLLAMA_MEMORY=16G
-RR_SETUP_OLLAMA_CPUS=4
+RR_SETUP_MIN_FREE_GIB=80  # gpt-oss:120b is about 65 GB on disk
+RR_SETUP_OLLAMA_MEMORY=48G  # the layers that do not fit in GPU memory stay in RAM
+RR_SETUP_OLLAMA_CPUS=6
 
 die() { printf '%s\n' "ERROR: $*" >&2; exit 1; }
 usage() {
@@ -263,7 +263,7 @@ Environment="OLLAMA_HOST=127.0.0.1:11434"
 Environment="OLLAMA_NO_CLOUD=1"
 Environment="OLLAMA_NUM_PARALLEL=1"
 Environment="OLLAMA_MAX_LOADED_MODELS=1"
-Environment="OLLAMA_CONTEXT_LENGTH=65536"
+Environment="OLLAMA_CONTEXT_LENGTH=16384"
 Environment="OLLAMA_KEEP_ALIVE=-1"
 MemoryMax=$RR_SETUP_OLLAMA_MEMORY
 CPUQuota=$((RR_SETUP_OLLAMA_CPUS * 100))%
@@ -310,7 +310,7 @@ target = app/'config.server.toml'
 quote = lambda s: '"' + str(s).replace('\\','\\\\').replace('"','\\"') + '"'
 text = '[paths]\nrrudrok = '+quote(os.environ['RR_AGENT_SETUP_RR'])+'\n'
 text += ''.join(name+' = '+quote(data/name)+'\n' for name in ('dumps','runs','reports','state'))
-text += '\n[model]\nname = '+quote(os.environ['RR_AGENT_SETUP_MODEL'])+'\nhost = "http://127.0.0.1:11434"\ntemperature = 0\nnum_ctx = 65536\nreasoning = "medium"\nconfidence_threshold = 0.6\n'
+text += '\n[model]\nname = '+quote(os.environ['RR_AGENT_SETUP_MODEL'])+'\nhost = "http://127.0.0.1:11434"\ntemperature = 0\nnum_ctx = 16384\nreasoning = "medium"\nconfidence_threshold = 0.6\n'
 try:
     with target.open('x',encoding='utf-8') as f:f.write(text)
     target.chmod(0o600)

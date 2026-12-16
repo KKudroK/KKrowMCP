@@ -48,6 +48,8 @@ class RenderTests(unittest.TestCase):
 
     def test_mascot_matches_every_ansi_cell_of_rust_asset(self):
         path = Path(__file__).resolve().parents[3] / "crates/kkrow-cli/assets/kkrow_mascot_compact.json"
+        if not path.is_file():
+            self.skipTest("the Rust mascot asset lives in the KKrow repository (crates/kkrow-cli/assets)")
         asset = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(list(tui.FALLBACK_MASCOT), asset)
         compact = range(14)
