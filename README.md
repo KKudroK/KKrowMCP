@@ -1,4 +1,4 @@
-# KKudrokMCP
+# KKrowMCP
 
 rrudrok의 JSON CLI를 MCP 도구와 대화형 CLI로 연결한 `rr-agent` 구현이다. 2026-11-24에 작성한 소스와 실제 EC2 검증 결과를 정리했다.
 
