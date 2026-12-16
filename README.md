@@ -14,7 +14,7 @@
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white">
   <img alt="LangGraph" src="https://img.shields.io/badge/LangGraph-agent-1C3C3C?style=flat-square">
   <img alt="FastMCP stdio" src="https://img.shields.io/badge/MCP-FastMCP%20%C2%B7%20stdio-0044CC?style=flat-square">
-  <img alt="Ollama gpt-oss:120b" src="https://img.shields.io/badge/Ollama-gpt--oss%3A120b%20%C2%B7%20medium%20%C2%B7%2016k-000000?style=flat-square&logo=ollama&logoColor=white">
+  <img alt="Ollama gpt-oss:20b" src="https://img.shields.io/badge/Ollama-gpt--oss%3A20b%20%C2%B7%20medium%20%C2%B7%2016k-000000?style=flat-square&logo=ollama&logoColor=white">
 </p>
 
 
@@ -30,18 +30,12 @@
 - **답마다 근거 번호** — 모든 답에 조회 번호(`E-…`)가 붙고, 결과에서 확인되지 않은 값은 `※`로 따로 밝힙니다.
 - **바꾸는 일은 승인 뒤에만** — 분석 시작·보고서 생성은 분석가의 `y/N` 승인을 받은 뒤 실행합니다.
 - **외부 조회 없음** — VirusTotal은 KKrow IoC 워커만 부르고, kk-agent는 `analysis.db`에 저장된 평판만 읽습니다.
-- **로컬 모델** — Ollama `gpt-oss:120b`(추론 medium, 맥락 16k). 질문과 결과가 외부 LLM API로 나가지 않습니다.
+- **로컬 모델** — Ollama `gpt-oss:20b`(추론 medium, 맥락 16k). 질문과 결과가 외부 LLM API로 나가지 않습니다.
 
 ## 🧭 아키텍처
 
 <p align="center">
-  <img src="docs/images/architecture.png" alt="kk-agent 아키텍처: Ollama, InvestigationAgent, MCPClientService, FastMCP, Service, KKrow CLI·분석 워커·ReportBuilder·audit.db" width="100%">
-</p>
-
-질문 하나가 지나가는 길:
-
-<p align="center">
-  <img src="docs/images/mcp-logic.png" alt="MCP 로직: 입력 → LangGraph 앱(라우터·검사 및 매칭·도구 호출·승인 노드·답변 노드) → MCP 서버(kk-agent-mcp) → 실행 대상(KKrow, analysis.db, audit.db)" width="100%">
+  <img src="docs/images/architecture.png" alt="kk-agent 아키텍처: 입력 → LangGraph 앱(라우터·검사 및 매칭·도구 호출·승인 노드·답변 노드, Ollama·Docker) → MCP 서버(kk-agent-mcp, Service) → 실행 대상(VirusTotal은 KKrow IoC 워커만, audit.db, KKrow, analysis.db)" width="100%">
 </p>
 
 1. **입력** — 분석가가 자연어 질문, `/명령`, 승인 `y/N`을 입력합니다.
@@ -73,7 +67,7 @@
 cd kk-agent
 python3 -m venv .venv && . .venv/bin/activate
 python -m pip install -e .
-ollama pull gpt-oss:120b
+ollama pull gpt-oss:20b
 docker build -t rr-codeact-runner:1 sandbox   # CodeAct를 쓸 때만
 kk-agent --config ./config.toml
 ```
@@ -87,13 +81,13 @@ kk-agent --config ./config.toml
 ```toml
 # kk-agent/config.toml
 [model]
-name = "gpt-oss:120b"   # 약 65 GB (MXFP4)
+name = "gpt-oss:20b"    # 약 13 GiB, g6e.2xlarge(L40S 48 GB) GPU에 모두 올라감
 reasoning = "medium"    # 답 전에 먼저 생각: off | low | medium | high
 num_ctx = 16384         # 지시문 + 최근 4턴 + 결과 행 + 생각
 ```
 
-- g6e.2xlarge(L40S 48 GB · RAM 64 GiB)에서는 GPU에 다 들어가지 않는 층을 RAM에 둡니다. `deploy/setup_ec2.sh` 기본값(Ollama 메모리 48G · CPU 6 · 디스크 80 GiB · 맥락 16384)이 이 구성에 맞춰져 있습니다.
-- 가볍게 시험할 때는 `name = "gpt-oss:20b"`로 바꿉니다.
+- `reasoning`은 생각을 얼마나 길게 쓸지만 정합니다. 모델 크기나 메모리 사용량은 그대로이고, 높일수록 답이 느려집니다.
+- `deploy/setup_ec2.sh`도 같은 모델과 맥락(16384)으로 Ollama를 설정합니다.
 
 ## 📁 구성
 
@@ -115,6 +109,6 @@ KKrowMCP/
 
 ## 🔗 KKrow와의 관계
 
-- 코드는 KKrow `main`의 `mcp/kk-agent`(`6fa236c`)와 같습니다. 다른 곳은 모델 설정(`config.toml`, `deploy/setup_ec2.sh`), 상세 문서의 모델 안내와 링크, KKrow의 Rust 자산이 없으면 건너뛰는 TUI 마스코트 테스트 하나입니다.
+- 코드는 KKrow `main`의 `mcp/kk-agent`(`6fa236c`)와 같습니다. 다른 곳은 맥락 길이(`num_ctx` 16384, KKrow는 65536)를 정한 `config.toml`·`deploy/setup_ec2.sh`, 상세 문서의 안내와 링크, KKrow의 Rust 자산이 없으면 건너뛰는 TUI 마스코트 테스트 하나입니다.
 - `analysis.db`는 KKrow가 만들고, kk-agent는 읽기만 합니다.
 - 원본 덤프 · 분석 DB · 비밀 키 · 로컬 설정은 이 저장소에 넣지 않습니다.
