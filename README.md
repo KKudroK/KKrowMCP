@@ -17,17 +17,6 @@
   <img alt="Ollama gpt-oss:120b" src="https://img.shields.io/badge/Ollama-gpt--oss%3A120b%20%C2%B7%20medium%20%C2%B7%2016k-000000?style=flat-square&logo=ollama&logoColor=white">
 </p>
 
-<p align="center">
-  <a href="#-아키텍처">아키텍처</a>
-  ·
-  <a href="#-실제-화면">실제 화면</a>
-  ·
-  <a href="#-빠른-시작">빠른 시작</a>
-  ·
-  <a href="kk-agent/README.md">상세 문서</a>
-  ·
-  <a href="https://github.com/KKudroK/KKrow">KKrow</a>
-</p>
 
 <p align="center">
   <img src="docs/images/screen-welcome.png" alt="kk-agent 전체 화면 TUI와 슬래시 명령 메뉴" width="100%">
